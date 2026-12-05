@@ -1,6 +1,27 @@
 'use client'
 
 import { useEffect, useRef, useState } from 'react'
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search)
+    const sessionId = params.get('session_id')
+    if (!sessionId) return
+
+    window.history.replaceState({}, '', '/')
+
+    fetch('/api/stripe/verify', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sessionId }),
+    })
+      .then((res) => res.json())
+      .then((data) => {
+        if (data.success) {
+          window.location.reload()
+        }
+      })
+      .catch(console.error)
+  }, [])
 import { createClient } from '@/lib/supabase/client'
 import { useRouter } from 'next/navigation'
 import UpgradeModal from '@/components/UpgradeModal'
@@ -42,17 +63,269 @@ export default function ChatLobby({
   initialAliasMap: Record<string, string>
 }) {
   const [profile, setProfile] = useState<Profile>(initialProfile)
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search)
+    const sessionId = params.get('session_id')
+    if (!sessionId) return
+
+    window.history.replaceState({}, '', '/')
+
+    fetch('/api/stripe/verify', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sessionId }),
+    })
+      .then((res) => res.json())
+      .then((data) => {
+        if (data.success) {
+          window.location.reload()
+        }
+      })
+      .catch(console.error)
+  }, [])
   const [lounges] = useState<Room[]>(initialLounges)
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search)
+    const sessionId = params.get('session_id')
+    if (!sessionId) return
+
+    window.history.replaceState({}, '', '/')
+
+    fetch('/api/stripe/verify', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sessionId }),
+    })
+      .then((res) => res.json())
+      .then((data) => {
+        if (data.success) {
+          window.location.reload()
+        }
+      })
+      .catch(console.error)
+  }, [])
   const [dms, setDms] = useState<Room[]>(initialDms)
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search)
+    const sessionId = params.get('session_id')
+    if (!sessionId) return
+
+    window.history.replaceState({}, '', '/')
+
+    fetch('/api/stripe/verify', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sessionId }),
+    })
+      .then((res) => res.json())
+      .then((data) => {
+        if (data.success) {
+          window.location.reload()
+        }
+      })
+      .catch(console.error)
+  }, [])
   const [activeRoom, setActiveRoom] = useState<Room | null>(initialLounges[0] || null)
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search)
+    const sessionId = params.get('session_id')
+    if (!sessionId) return
+
+    window.history.replaceState({}, '', '/')
+
+    fetch('/api/stripe/verify', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sessionId }),
+    })
+      .then((res) => res.json())
+      .then((data) => {
+        if (data.success) {
+          window.location.reload()
+        }
+      })
+      .catch(console.error)
+  }, [])
   const [messages, setMessages] = useState<Message[]>([])
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search)
+    const sessionId = params.get('session_id')
+    if (!sessionId) return
+
+    window.history.replaceState({}, '', '/')
+
+    fetch('/api/stripe/verify', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sessionId }),
+    })
+      .then((res) => res.json())
+      .then((data) => {
+        if (data.success) {
+          window.location.reload()
+        }
+      })
+      .catch(console.error)
+  }, [])
   const [newMessage, setNewMessage] = useState('')
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search)
+    const sessionId = params.get('session_id')
+    if (!sessionId) return
+
+    window.history.replaceState({}, '', '/')
+
+    fetch('/api/stripe/verify', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sessionId }),
+    })
+      .then((res) => res.json())
+      .then((data) => {
+        if (data.success) {
+          window.location.reload()
+        }
+      })
+      .catch(console.error)
+  }, [])
   const [aliasMap, setAliasMap] = useState<Record<string, string>>(initialAliasMap)
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search)
+    const sessionId = params.get('session_id')
+    if (!sessionId) return
+
+    window.history.replaceState({}, '', '/')
+
+    fetch('/api/stripe/verify', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sessionId }),
+    })
+      .then((res) => res.json())
+      .then((data) => {
+        if (data.success) {
+          window.location.reload()
+        }
+      })
+      .catch(console.error)
+  }, [])
   const [matching, setMatching] = useState(false)
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search)
+    const sessionId = params.get('session_id')
+    if (!sessionId) return
+
+    window.history.replaceState({}, '', '/')
+
+    fetch('/api/stripe/verify', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sessionId }),
+    })
+      .then((res) => res.json())
+      .then((data) => {
+        if (data.success) {
+          window.location.reload()
+        }
+      })
+      .catch(console.error)
+  }, [])
   const [statusMsg, setStatusMsg] = useState<string | null>(null)
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search)
+    const sessionId = params.get('session_id')
+    if (!sessionId) return
+
+    window.history.replaceState({}, '', '/')
+
+    fetch('/api/stripe/verify', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sessionId }),
+    })
+      .then((res) => res.json())
+      .then((data) => {
+        if (data.success) {
+          window.location.reload()
+        }
+      })
+      .catch(console.error)
+  }, [])
   const [sending, setSending] = useState(false)
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search)
+    const sessionId = params.get('session_id')
+    if (!sessionId) return
+
+    window.history.replaceState({}, '', '/')
+
+    fetch('/api/stripe/verify', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sessionId }),
+    })
+      .then((res) => res.json())
+      .then((data) => {
+        if (data.success) {
+          window.location.reload()
+        }
+      })
+      .catch(console.error)
+  }, [])
   const [showUpgrade, setShowUpgrade] = useState(false)
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search)
+    const sessionId = params.get('session_id')
+    if (!sessionId) return
+
+    window.history.replaceState({}, '', '/')
+
+    fetch('/api/stripe/verify', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sessionId }),
+    })
+      .then((res) => res.json())
+      .then((data) => {
+        if (data.success) {
+          window.location.reload()
+        }
+      })
+      .catch(console.error)
+  }, [])
   const [hoursLeft, setHoursLeft] = useState<number | null>(null)
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search)
+    const sessionId = params.get('session_id')
+    if (!sessionId) return
+
+    window.history.replaceState({}, '', '/')
+
+    fetch('/api/stripe/verify', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sessionId }),
+    })
+      .then((res) => res.json())
+      .then((data) => {
+        if (data.success) {
+          window.location.reload()
+        }
+      })
+      .catch(console.error)
+  }, [])
 
   const messagesEndRef = useRef<HTMLDivElement>(null)
   const supabase = createClient()
