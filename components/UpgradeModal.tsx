@@ -4,11 +4,18 @@ import { useState } from 'react'
 
 interface UpgradeModalProps {
   isOpen: boolean
+  isExpired?: boolean
+  currentTier?: string
   onClose: () => void
   onUpgraded?: (tier: 'normal' | 'mega', subscriptionEndsAt: string) => void
 }
 
-export default function UpgradeModal({ isOpen, onClose }: UpgradeModalProps) {
+export default function UpgradeModal({
+  isOpen,
+  isExpired,
+  currentTier,
+  onClose,
+}: UpgradeModalProps) {
   const [loadingTier, setLoadingTier] = useState<'normal' | 'mega' | null>(null)
   const [error, setError] = useState<string | null>(null)
 
@@ -50,7 +57,9 @@ export default function UpgradeModal({ isOpen, onClose }: UpgradeModalProps) {
           ✕
         </button>
 
-        <h2 className="text-2xl font-bold text-white">Upgrade Your PulseChat Pass</h2>
+        <h2 className="text-2xl font-bold text-white">
+          {isExpired ? 'Your 72-Hour Free Trial Has Ended' : 'Upgrade Your PulseChat Pass'}
+        </h2>
         <p className="mt-1 text-sm text-zinc-400">
           Keep your anonymous mask active beyond the 72-hour free trial.
         </p>
@@ -81,10 +90,14 @@ export default function UpgradeModal({ isOpen, onClose }: UpgradeModalProps) {
 
             <button
               onClick={() => handleCheckout('normal')}
-              disabled={loadingTier !== null}
+              disabled={loadingTier !== null || currentTier === 'normal'}
               className="mt-6 w-full rounded-xl bg-zinc-800 py-2.5 text-sm font-semibold text-white transition hover:bg-zinc-700 disabled:opacity-50"
             >
-              {loadingTier === 'normal' ? 'Redirecting to Stripe...' : 'Continue with Normal'}
+              {loadingTier === 'normal'
+                ? 'Redirecting to Stripe...'
+                : currentTier === 'normal'
+                ? 'Current Plan'
+                : 'Continue with Normal'}
             </button>
           </div>
 
@@ -112,10 +125,14 @@ export default function UpgradeModal({ isOpen, onClose }: UpgradeModalProps) {
 
             <button
               onClick={() => handleCheckout('mega')}
-              disabled={loadingTier !== null}
+              disabled={loadingTier !== null || currentTier === 'mega'}
               className="mt-6 w-full rounded-xl bg-purple-600 py-2.5 text-sm font-semibold text-white transition hover:bg-purple-500 disabled:opacity-50"
             >
-              {loadingTier === 'mega' ? 'Redirecting to Stripe...' : 'Upgrade to Mega ⚡'}
+              {loadingTier === 'mega'
+                ? 'Redirecting to Stripe...'
+                : currentTier === 'mega'
+                ? 'Current Plan ⚡'
+                : 'Upgrade to Mega ⚡'}
             </button>
           </div>
         </div>
