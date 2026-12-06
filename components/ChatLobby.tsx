@@ -159,7 +159,9 @@ export default function ChatLobby({
   const getRoomTitle = (room: Room) => {
     if (room.type === 'lounge') return room.name || 'Vibe Lounge'
     const otherId = room.participant_ids.find((id) => id !== profile.id)
-    return otherId ? `@${aliasMap[otherId] || onlineUsers[otherId]?.alias || 'MysteryUser'}` : 'Private Match'
+    return otherId
+      ? `@${aliasMap[otherId] || onlineUsers[otherId]?.alias || 'MysteryUser'}`
+      : 'Private Match'
   }
 
   const isDmPartnerOnline = (room: Room) => {
@@ -285,6 +287,60 @@ export default function ChatLobby({
     }
   }
 
+  const openOrCreateDm = async (target: { id: string; alias: string }) => {
+    if (isTrialExpired) {
+      setShowUpgrade(true)
+      return
+    }
+
+    setAliasMap((prev) => ({ ...prev, [target.id]: target.alias }))
+
+    const existingLocalDm = dms.find(
+      (dm) => dm.participant_ids.includes(target.id) && dm.participant_ids.includes(profile.id)
+    )
+    if (existingLocalDm) {
+      setActiveRoom(existingLocalDm)
+      return
+    }
+
+    setMatching(true)
+    setStatusMsg(null)
+
+    const { data: existingDbRooms } = await supabase
+      .from('rooms')
+      .select('id, name, type, participant_ids')
+      .eq('type', 'dm')
+      .contains('participant_ids', [profile.id, target.id])
+      .limit(1)
+
+    if (existingDbRooms && existingDbRooms.length > 0) {
+      const found = existingDbRooms[0] as Room
+      setDms((prev) => (prev.some((r) => r.id === found.id) ? prev : [found, ...prev]))
+      setActiveRoom(found)
+      setMatching(false)
+      return
+    }
+
+    const { data: createdRoom, error: roomError } = await supabase
+      .from('rooms')
+      .insert({
+        type: 'dm',
+        participant_ids: [profile.id, target.id],
+      })
+      .select('id, name, type, participant_ids')
+      .single()
+
+    setMatching(false)
+
+    if (roomError || !createdRoom) {
+      setStatusMsg(roomError?.message || 'Could not create private chat.')
+      return
+    }
+
+    setDms((prev) => [createdRoom as Room, ...prev])
+    setActiveRoom(createdRoom as Room)
+  }
+
   const handleFindMatch = async () => {
     if (isTrialExpired) {
       setShowUpgrade(true)
@@ -308,7 +364,6 @@ export default function ChatLobby({
       return
     }
 
-    // Prioritize users who are currently online, then match shared vibe tags
     const liveCandidates = candidates.filter((c) => Boolean(onlineUsers[c.id]))
     const activePool = liveCandidates.length > 0 ? liveCandidates : candidates
 
@@ -318,36 +373,8 @@ export default function ChatLobby({
     const pool = sharedVibeCandidates.length > 0 ? sharedVibeCandidates : activePool
     const chosen = pool[Math.floor(Math.random() * pool.length)]
 
-    setAliasMap((prev) => ({ ...prev, [chosen.id]: chosen.alias }))
-
-    const existingDm = dms.find(
-      (dm) => dm.participant_ids.includes(chosen.id) && dm.participant_ids.includes(profile.id)
-    )
-
-    if (existingDm) {
-      setActiveRoom(existingDm)
-      setMatching(false)
-      return
-    }
-
-    const { data: createdRoom, error: roomError } = await supabase
-      .from('rooms')
-      .insert({
-        type: 'dm',
-        participant_ids: [profile.id, chosen.id],
-      })
-      .select('id, name, type, participant_ids')
-      .single()
-
     setMatching(false)
-
-    if (roomError || !createdRoom) {
-      setStatusMsg(roomError?.message || 'Could not create private chat.')
-      return
-    }
-
-    setDms((prev) => [createdRoom as Room, ...prev])
-    setActiveRoom(createdRoom as Room)
+    await openOrCreateDm({ id: chosen.id, alias: chosen.alias })
   }
 
   const handleLogout = async () => {
@@ -359,10 +386,29 @@ export default function ChatLobby({
     router.refresh()
   }
 
-  const liveCount = Math.max(1, Object.keys(onlineUsers).length)
-  const loungeLiveCount = activeRoom
-    ? Object.values(onlineUsers).filter((u) => u.active_room_id === activeRoom.id).length
-    : 0
+  const allLiveUsers: OnlineUser[] = Object.values({
+    [profile.id]: {
+      user_id: profile.id,
+      alias: profile.alias,
+      plan_tier: profile.plan_tier,
+      active_room_id: activeRoom?.id || null,
+    },
+    ...onlineUsers,
+  })
+
+  // Deduplicate DMs per partner in sidebar
+  const uniqueDms = dms.filter((room, index, arr) => {
+    const otherId = room.participant_ids.find((id) => id !== profile.id) || room.id
+    return (
+      arr.findIndex(
+        (r) => (r.participant_ids.find((id) => id !== profile.id) || r.id) === otherId
+      ) === index
+    )
+  })
+
+  const loungeLiveUsers = activeRoom
+    ? allLiveUsers.filter((u) => u.active_room_id === activeRoom.id)
+    : []
 
   return (
     <div className="h-screen bg-zinc-950 text-white flex flex-col md:flex-row overflow-hidden">
@@ -392,7 +438,7 @@ export default function ChatLobby({
                   <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
                   <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-400" />
                 </span>
-                {liveCount} Live
+                {allLiveUsers.length} Live
               </span>
             </div>
 
@@ -437,6 +483,44 @@ export default function ChatLobby({
           </button>
         </div>
 
+        {/* WHO IS LIVE RIGHT NOW */}
+        <div className="px-3 py-2.5 border-b border-zinc-800 bg-zinc-900/60">
+          <p className="text-[11px] uppercase tracking-wider text-zinc-500 px-1 mb-2">
+            Who&apos;s Live ({allLiveUsers.length})
+          </p>
+          <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto">
+            {allLiveUsers.map((u) => {
+              const isSelf = u.user_id === profile.id
+              if (isSelf) {
+                return (
+                  <span
+                    key={u.user_id}
+                    className="inline-flex items-center gap-1.5 rounded-full bg-zinc-800/80 border border-zinc-700 px-2.5 py-1 text-[11px] text-zinc-300"
+                  >
+                    <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                    @{u.alias} (You)
+                  </span>
+                )
+              }
+
+              return (
+                <button
+                  key={u.user_id}
+                  onClick={() => openOrCreateDm({ id: u.user_id, alias: u.alias })}
+                  disabled={matching}
+                  title={`Click to chat privately with @${u.alias}`}
+                  className="inline-flex items-center gap-1.5 rounded-full bg-emerald-950/50 hover:bg-emerald-900/60 border border-emerald-700/60 px-2.5 py-1 text-[11px] text-emerald-200 transition disabled:opacity-50"
+                >
+                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                  <span>
+                    @{u.alias} {u.plan_tier === 'mega' ? '⚡' : ''}
+                  </span>
+                </button>
+              )
+            })}
+          </div>
+        </div>
+
         {/* Rooms List */}
         <div className="flex-1 overflow-y-auto p-3 space-y-4">
           <div>
@@ -462,15 +546,15 @@ export default function ChatLobby({
 
           <div>
             <p className="text-[11px] uppercase tracking-wider text-zinc-500 px-2 mb-1.5">
-              1-on-1 Private Matches ({dms.length})
+              1-on-1 Private Matches ({uniqueDms.length})
             </p>
-            {dms.length === 0 ? (
+            {uniqueDms.length === 0 ? (
               <p className="text-xs text-zinc-600 px-2">
-                Click the button above to match privately by vibe.
+                Click any live user above or scan for a vibe match.
               </p>
             ) : (
               <div className="space-y-1">
-                {dms.map((room) => {
+                {uniqueDms.map((room) => {
                   const online = isDmPartnerOnline(room)
                   return (
                     <button
@@ -511,7 +595,7 @@ export default function ChatLobby({
       {/* RIGHT CHAT AREA */}
       <main className="flex-1 flex flex-col min-h-0">
         <header className="h-14 px-5 border-b border-zinc-800 bg-zinc-900/50 flex items-center justify-between shrink-0">
-          <div>
+          <div className="min-w-0">
             <h2 className="font-semibold text-sm flex items-center gap-2">
               <span>{activeRoom ? getRoomTitle(activeRoom) : 'Select a Room'}</span>
               {activeRoom?.type === 'dm' && (
@@ -524,10 +608,12 @@ export default function ChatLobby({
                 </span>
               )}
             </h2>
-            <p className="text-[11px] text-zinc-400">
+            <p className="text-[11px] text-zinc-400 truncate">
               {activeRoom?.type === 'dm'
                 ? 'Private 1-on-1 Anonymous Chat'
-                : `Live Public Vibe Lounge • ${Math.max(1, loungeLiveCount)} active here`}
+                : `Live Public Vibe Lounge • ${loungeLiveUsers.length} active here (${loungeLiveUsers
+                    .map((u) => (u.user_id === profile.id ? `@${u.alias} (You)` : `@${u.alias}`))
+                    .join(', ')})`}
             </p>
           </div>
         </header>
@@ -546,15 +632,24 @@ export default function ChatLobby({
           ) : (
             messages.map((msg) => {
               const isMe = msg.sender_id === profile.id
+              const senderOnline = Boolean(onlineUsers[msg.sender_id])
               return (
                 <div
                   key={msg.id}
                   className={`flex flex-col ${isMe ? 'items-end' : 'items-start'}`}
                 >
-                  <span className="text-[11px] text-zinc-500 mb-1 px-1">
-                    {isMe
-                      ? `You${profile.plan_tier === 'mega' ? ' ⚡' : ''}`
-                      : `@${msg.sender_alias}${msg.sender_tier === 'mega' ? ' ⚡' : ''}`}
+                  <span className="text-[11px] text-zinc-500 mb-1 px-1 inline-flex items-center gap-1.5">
+                    {!isMe && senderOnline && (
+                      <span
+                        className="h-1.5 w-1.5 rounded-full bg-emerald-400"
+                        title="Online now"
+                      />
+                    )}
+                    <span>
+                      {isMe
+                        ? `You${profile.plan_tier === 'mega' ? ' ⚡' : ''}`
+                        : `@${msg.sender_alias}${msg.sender_tier === 'mega' ? ' ⚡' : ''}`}
+                    </span>
                   </span>
                   <div
                     className={`max-w-md px-4 py-2.5 rounded-2xl text-sm leading-relaxed ${
