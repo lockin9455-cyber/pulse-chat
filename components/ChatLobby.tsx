@@ -12,6 +12,7 @@ type Profile = {
   plan_tier: string
   trial_ends_at: string
   subscription_ends_at?: string | null
+  blocked_users?: string[]
 }
 
 type Room = {
@@ -38,6 +39,13 @@ type OnlineUser = {
   active_room_id?: string | null
 }
 
+const REPORT_REASONS = [
+  'Spam or promotional links',
+  'Harassment or abusive language',
+  'Inappropriate or explicit content',
+  'Impersonation or scam attempt',
+]
+
 export default function ChatLobby({
   profile: initialProfile,
   initialLounges,
@@ -53,6 +61,7 @@ export default function ChatLobby({
   const [lounges] = useState<Room[]>(initialLounges)
   const [dms, setDms] = useState<Room[]>(initialDms)
   const [activeRoom, setActiveRoom] = useState<Room | null>(initialLounges[0] || null)
+  const [mobileShowChat, setMobileShowChat] = useState(false)
   const [messages, setMessages] = useState<Message[]>([])
   const [newMessage, setNewMessage] = useState('')
   const [aliasMap, setAliasMap] = useState<Record<string, string>>(initialAliasMap)
@@ -61,18 +70,46 @@ export default function ChatLobby({
   const [sending, setSending] = useState(false)
   const [showUpgrade, setShowUpgrade] = useState(false)
   const [hoursLeft, setHoursLeft] = useState<number | null>(null)
+  const [isPaidExpired, setIsPaidExpired] = useState(false)
   const [onlineUsers, setOnlineUsers] = useState<Record<string, OnlineUser>>({})
+  const [blockedIds, setBlockedIds] = useState<string[]>(initialProfile.blocked_users || [])
+  const [showReportModal, setShowReportModal] = useState(false)
+  const [reportReason, setReportReason] = useState(REPORT_REASONS[0])
+  const [submittingReport, setSubmittingReport] = useState(false)
 
   const messagesEndRef = useRef<HTMLDivElement>(null)
   const presenceChannelRef = useRef<ReturnType<typeof supabase.channel> | null>(null)
   const activeRoomIdRef = useRef<string | null>(initialLounges[0]?.id || null)
+  const aliasMapRef = useRef<Record<string, string>>(initialAliasMap)
   const supabase = createClient()
   const router = useRouter()
 
   activeRoomIdRef.current = activeRoom?.id || null
+  aliasMapRef.current = aliasMap
 
-  const isTrialExpired =
-    profile.plan_tier === 'trial' && hoursLeft !== null && hoursLeft <= 0
+  const isAccessExpired =
+    (profile.plan_tier === 'trial' && hoursLeft !== null && hoursLeft <= 0) ||
+    ((profile.plan_tier === 'normal' || profile.plan_tier === 'mega') && isPaidExpired)
+
+  const selectRoom = (room: Room) => {
+    setActiveRoom(room)
+    setMobileShowChat(true)
+    setStatusMsg(null)
+  }
+
+  // Load blocked users list on mount
+  useEffect(() => {
+    supabase
+      .from('profiles')
+      .select('blocked_users')
+      .eq('id', profile.id)
+      .single()
+      .then(({ data }) => {
+        if (data?.blocked_users) {
+          setBlockedIds(data.blocked_users)
+        }
+      })
+  }, [supabase, profile.id])
 
   // 1. Track live users globally via Supabase Realtime Presence
   useEffect(() => {
@@ -145,20 +182,30 @@ export default function ChatLobby({
       .catch(console.error)
   }, [])
 
-  // 3. Compute trial countdown safely in the browser after mount
+  // 3. Compute trial & paid subscription expiration safely after mount
   useEffect(() => {
-    const msLeft = new Date(profile.trial_ends_at).getTime() - Date.now()
+    const now = Date.now()
+    const msLeft = new Date(profile.trial_ends_at).getTime() - now
     const remaining = Math.max(0, Math.ceil(msLeft / (1000 * 60 * 60)))
     setHoursLeft(remaining)
 
-    if (profile.plan_tier === 'trial' && remaining <= 0) {
+    const paidExpired =
+      (profile.plan_tier === 'normal' || profile.plan_tier === 'mega') &&
+      Boolean(profile.subscription_ends_at) &&
+      new Date(profile.subscription_ends_at as string).getTime() <= now
+    setIsPaidExpired(paidExpired)
+
+    if ((profile.plan_tier === 'trial' && remaining <= 0) || paidExpired) {
       setShowUpgrade(true)
     }
-  }, [profile.trial_ends_at, profile.plan_tier])
+  }, [profile.trial_ends_at, profile.plan_tier, profile.subscription_ends_at])
+
+  const getDmPartnerId = (room: Room) =>
+    room.participant_ids.find((id) => id !== profile.id) || null
 
   const getRoomTitle = (room: Room) => {
     if (room.type === 'lounge') return room.name || 'Vibe Lounge'
-    const otherId = room.participant_ids.find((id) => id !== profile.id)
+    const otherId = getDmPartnerId(room)
     return otherId
       ? `@${aliasMap[otherId] || onlineUsers[otherId]?.alias || 'MysteryUser'}`
       : 'Private Match'
@@ -166,11 +213,11 @@ export default function ChatLobby({
 
   const isDmPartnerOnline = (room: Room) => {
     if (room.type !== 'dm') return false
-    const otherId = room.participant_ids.find((id) => id !== profile.id)
+    const otherId = getDmPartnerId(room)
     return otherId ? Boolean(onlineUsers[otherId]) : false
   }
 
-  // 4. Load room messages and subscribe to Realtime inserts
+  // 4. Persistent Realtime subscription (no reconnects when aliasMap updates)
   useEffect(() => {
     if (!activeRoom) return
 
@@ -189,7 +236,7 @@ export default function ChatLobby({
             | { alias?: string; plan_tier?: string }[]
             | null
           const profileObj = Array.isArray(prof) ? prof[0] : prof
-          const alias = profileObj?.alias || aliasMap[m.sender_id as string] || 'Anon'
+          const alias = profileObj?.alias || aliasMapRef.current[m.sender_id as string] || 'Anon'
           return {
             id: m.id as string,
             room_id: m.room_id as string,
@@ -231,7 +278,8 @@ export default function ChatLobby({
             .eq('id', incoming.sender_id)
             .single()
 
-          const senderAlias = senderProf?.alias || aliasMap[incoming.sender_id] || 'Anon'
+          const senderAlias =
+            senderProf?.alias || aliasMapRef.current[incoming.sender_id] || 'Anon'
           const senderTier =
             senderProf?.plan_tier ||
             (incoming.sender_id === profile.id ? profile.plan_tier : 'trial')
@@ -249,7 +297,7 @@ export default function ChatLobby({
     return () => {
       supabase.removeChannel(channel)
     }
-  }, [activeRoom, supabase, aliasMap, profile.id, profile.plan_tier])
+  }, [activeRoom, supabase, profile.id, profile.plan_tier])
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
@@ -259,7 +307,7 @@ export default function ChatLobby({
     e.preventDefault()
     if (!newMessage.trim() || !activeRoom || sending) return
 
-    if (isTrialExpired) {
+    if (isAccessExpired) {
       setShowUpgrade(true)
       return
     }
@@ -287,9 +335,35 @@ export default function ChatLobby({
     }
   }
 
-  const openOrCreateDm = async (target: { id: string; alias: string }) => {
-    if (isTrialExpired) {
+  const checkDailyDmAllowance = async () => {
+    if (profile.plan_tier === 'mega' && !isPaidExpired) return true
+
+    const since = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString()
+    const { count } = await supabase
+      .from('rooms')
+      .select('id', { count: 'exact', head: true })
+      .eq('type', 'dm')
+      .contains('participant_ids', [profile.id])
+      .gte('created_at', since)
+
+    if ((count ?? 0) >= 5) {
+      setStatusMsg(
+        'Daily limit reached (5 new 1-on-1 matches/day on Trial & Normal). Upgrade to Mega ⚡ for unlimited matches!'
+      )
       setShowUpgrade(true)
+      return false
+    }
+    return true
+  }
+
+  const openOrCreateDm = async (target: { id: string; alias: string }) => {
+    if (isAccessExpired) {
+      setShowUpgrade(true)
+      return
+    }
+
+    if (blockedIds.includes(target.id)) {
+      setStatusMsg(`You have blocked @${target.alias}.`)
       return
     }
 
@@ -299,7 +373,7 @@ export default function ChatLobby({
       (dm) => dm.participant_ids.includes(target.id) && dm.participant_ids.includes(profile.id)
     )
     if (existingLocalDm) {
-      setActiveRoom(existingLocalDm)
+      selectRoom(existingLocalDm)
       return
     }
 
@@ -316,7 +390,13 @@ export default function ChatLobby({
     if (existingDbRooms && existingDbRooms.length > 0) {
       const found = existingDbRooms[0] as Room
       setDms((prev) => (prev.some((r) => r.id === found.id) ? prev : [found, ...prev]))
-      setActiveRoom(found)
+      selectRoom(found)
+      setMatching(false)
+      return
+    }
+
+    const allowed = await checkDailyDmAllowance()
+    if (!allowed) {
       setMatching(false)
       return
     }
@@ -333,16 +413,21 @@ export default function ChatLobby({
     setMatching(false)
 
     if (roomError || !createdRoom) {
-      setStatusMsg(roomError?.message || 'Could not create private chat.')
+      if (roomError?.message.includes('row-level security')) {
+        setStatusMsg('Daily 1-on-1 match limit reached or pass expired. Upgrade to Mega ⚡!')
+        setShowUpgrade(true)
+      } else {
+        setStatusMsg(roomError?.message || 'Could not create private chat.')
+      }
       return
     }
 
     setDms((prev) => [createdRoom as Room, ...prev])
-    setActiveRoom(createdRoom as Room)
+    selectRoom(createdRoom as Room)
   }
 
   const handleFindMatch = async () => {
-    if (isTrialExpired) {
+    if (isAccessExpired) {
       setShowUpgrade(true)
       return
     }
@@ -352,29 +437,84 @@ export default function ChatLobby({
 
     const { data: candidates, error } = await supabase
       .from('profiles')
-      .select('id, alias, vibe_tags')
+      .select('id, alias, vibe_tags, plan_tier')
       .neq('id', profile.id)
-      .limit(30)
+      .limit(40)
 
-    if (error || !candidates || candidates.length === 0) {
+    const unblocked = (candidates || []).filter((c) => !blockedIds.includes(c.id))
+
+    if (error || unblocked.length === 0) {
       setStatusMsg(
-        'No other users online yet—open an Incognito tab and sign up a 2nd user to test 1-on-1 matching!'
+        'No available users online yet—open an Incognito tab and sign up a 2nd user to test 1-on-1 matching!'
       )
       setMatching(false)
       return
     }
 
-    const liveCandidates = candidates.filter((c) => Boolean(onlineUsers[c.id]))
-    const activePool = liveCandidates.length > 0 ? liveCandidates : candidates
+    // Priority matching: 1) Online users first, 2) Mega Pass users prioritized, 3) Shared vibe tags
+    const liveCandidates = unblocked.filter((c) => Boolean(onlineUsers[c.id]))
+    const activePool = liveCandidates.length > 0 ? liveCandidates : unblocked
 
-    const sharedVibeCandidates = activePool.filter((c) =>
+    const megaPriorityPool = activePool.filter(
+      (c) => onlineUsers[c.id]?.plan_tier === 'mega' || c.plan_tier === 'mega'
+    )
+    const tierPool = megaPriorityPool.length > 0 ? megaPriorityPool : activePool
+
+    const sharedVibeCandidates = tierPool.filter((c) =>
       (c.vibe_tags || []).some((tag: string) => profile.vibe_tags.includes(tag))
     )
-    const pool = sharedVibeCandidates.length > 0 ? sharedVibeCandidates : activePool
-    const chosen = pool[Math.floor(Math.random() * pool.length)]
+    const finalPool = sharedVibeCandidates.length > 0 ? sharedVibeCandidates : tierPool
+    const chosen = finalPool[Math.floor(Math.random() * finalPool.length)]
 
     setMatching(false)
     await openOrCreateDm({ id: chosen.id, alias: chosen.alias })
+  }
+
+  const handleBlockPartner = async () => {
+    if (!activeRoom || activeRoom.type !== 'dm') return
+    const otherId = getDmPartnerId(activeRoom)
+    if (!otherId) return
+
+    const otherAlias = aliasMap[otherId] || onlineUsers[otherId]?.alias || 'user'
+    const updatedBlocked = Array.from(new Set([...blockedIds, otherId]))
+
+    const { error } = await supabase
+      .from('profiles')
+      .update({ blocked_users: updatedBlocked })
+      .eq('id', profile.id)
+
+    if (error) {
+      setStatusMsg(error.message)
+      return
+    }
+
+    setBlockedIds(updatedBlocked)
+    setActiveRoom(lounges[0] || null)
+    setMobileShowChat(false)
+    setStatusMsg(`Blocked @${otherAlias}. Their messages are hidden and you won't be matched again.`)
+  }
+
+  const handleSubmitReport = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!activeRoom || activeRoom.type !== 'dm') return
+    const otherId = getDmPartnerId(activeRoom)
+    if (!otherId) return
+
+    setSubmittingReport(true)
+    const { error } = await supabase.from('reports').insert({
+      reporter_id: profile.id,
+      reported_user_id: otherId,
+      room_id: activeRoom.id,
+      reason: reportReason,
+    })
+    setSubmittingReport(false)
+    setShowReportModal(false)
+
+    if (error) {
+      setStatusMsg(error.message)
+    } else {
+      setStatusMsg('Report submitted to PulseChat safety review. You can also block this user anytime.')
+    }
   }
 
   const handleLogout = async () => {
@@ -394,27 +534,27 @@ export default function ChatLobby({
       active_room_id: activeRoom?.id || null,
     },
     ...onlineUsers,
-  })
+  }).filter((u) => !blockedIds.includes(u.user_id))
 
-  // Deduplicate DMs per partner in sidebar
+  // Deduplicate DMs per partner and filter blocked users
   const uniqueDms = dms.filter((room, index, arr) => {
-    const otherId = room.participant_ids.find((id) => id !== profile.id) || room.id
-    return (
-      arr.findIndex(
-        (r) => (r.participant_ids.find((id) => id !== profile.id) || r.id) === otherId
-      ) === index
-    )
+    const otherId = getDmPartnerId(room)
+    if (otherId && blockedIds.includes(otherId)) return false
+    const key = otherId || room.id
+    return arr.findIndex((r) => (getDmPartnerId(r) || r.id) === key) === index
   })
 
   const loungeLiveUsers = activeRoom
     ? allLiveUsers.filter((u) => u.active_room_id === activeRoom.id)
     : []
 
+  const visibleMessages = messages.filter((m) => !blockedIds.includes(m.sender_id))
+
   return (
     <div className="h-screen bg-zinc-950 text-white flex flex-col md:flex-row overflow-hidden">
       <UpgradeModal
         isOpen={showUpgrade}
-        isExpired={isTrialExpired}
+        isExpired={isAccessExpired}
         currentTier={profile.plan_tier}
         onClose={() => setShowUpgrade(false)}
         onUpgraded={(newTier, endsAt) => {
@@ -423,12 +563,77 @@ export default function ChatLobby({
             plan_tier: newTier,
             subscription_ends_at: endsAt,
           }))
+          setIsPaidExpired(false)
           setStatusMsg(`Welcome to ${newTier.toUpperCase()} Pass! Your access is active for 30 days.`)
         }}
       />
 
-      {/* LEFT SIDEBAR */}
-      <aside className="w-full md:w-80 bg-zinc-900 border-b md:border-b-0 md:border-r border-zinc-800 flex flex-col shrink-0">
+      {/* REPORT USER MODAL */}
+      {showReportModal && activeRoom?.type === 'dm' && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm">
+          <form
+            onSubmit={handleSubmitReport}
+            className="w-full max-w-md rounded-2xl border border-zinc-800 bg-zinc-950 p-6 space-y-4 shadow-2xl"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-lg font-bold text-white">
+                Report {getRoomTitle(activeRoom)}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowReportModal(false)}
+                className="text-zinc-400 hover:text-white"
+              >
+                ✕
+              </button>
+            </div>
+            <p className="text-xs text-zinc-400">
+              Select a reason below. Our safety team logs the chat room ID for review.
+            </p>
+            <div className="space-y-2">
+              {REPORT_REASONS.map((reason) => (
+                <label
+                  key={reason}
+                  className="flex items-center gap-2.5 rounded-xl border border-zinc-800 bg-zinc-900/60 px-3.5 py-2.5 text-xs cursor-pointer hover:border-violet-500/50"
+                >
+                  <input
+                    type="radio"
+                    name="reportReason"
+                    value={reason}
+                    checked={reportReason === reason}
+                    onChange={(e) => setReportReason(e.target.value)}
+                    className="accent-violet-600"
+                  />
+                  <span>{reason}</span>
+                </label>
+              ))}
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setShowReportModal(false)}
+                className="px-4 py-2 rounded-xl bg-zinc-800 text-xs text-zinc-300 hover:bg-zinc-700"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={submittingReport}
+                className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-xs font-semibold text-white disabled:opacity-50"
+              >
+                {submittingReport ? 'Submitting...' : 'Submit Report'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* LEFT SIDEBAR (Full-screen on mobile until a room is opened) */}
+      <aside
+        className={`${
+          mobileShowChat ? 'hidden md:flex' : 'flex flex-1 md:flex-initial'
+        } w-full md:w-80 bg-zinc-900 border-r border-zinc-800 flex-col shrink-0 min-h-0`}
+      >
         <div className="p-4 border-b border-zinc-800 space-y-2">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
@@ -452,6 +657,8 @@ export default function ChatLobby({
                   : hoursLeft > 0
                   ? `Trial: ${hoursLeft}h • Upgrade`
                   : 'Trial Expired • Upgrade'
+                : isPaidExpired
+                ? 'Pass Expired • Renew'
                 : `${profile.plan_tier.toUpperCase()} ⚡`}
             </button>
           </div>
@@ -531,7 +738,7 @@ export default function ChatLobby({
               {lounges.map((room) => (
                 <button
                   key={room.id}
-                  onClick={() => setActiveRoom(room)}
+                  onClick={() => selectRoom(room)}
                   className={`w-full text-left px-3 py-2 rounded-xl text-sm transition ${
                     activeRoom?.id === room.id
                       ? 'bg-violet-600/20 border border-violet-500/40 text-white font-medium'
@@ -559,7 +766,7 @@ export default function ChatLobby({
                   return (
                     <button
                       key={room.id}
-                      onClick={() => setActiveRoom(room)}
+                      onClick={() => selectRoom(room)}
                       className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-sm transition ${
                         activeRoom?.id === room.id
                           ? 'bg-fuchsia-600/20 border border-fuchsia-500/40 text-white font-medium'
@@ -593,29 +800,61 @@ export default function ChatLobby({
       </aside>
 
       {/* RIGHT CHAT AREA */}
-      <main className="flex-1 flex flex-col min-h-0">
-        <header className="h-14 px-5 border-b border-zinc-800 bg-zinc-900/50 flex items-center justify-between shrink-0">
-          <div className="min-w-0">
-            <h2 className="font-semibold text-sm flex items-center gap-2">
-              <span>{activeRoom ? getRoomTitle(activeRoom) : 'Select a Room'}</span>
-              {activeRoom?.type === 'dm' && (
-                <span
-                  className={`text-[11px] font-normal ${
-                    isDmPartnerOnline(activeRoom) ? 'text-emerald-400' : 'text-zinc-500'
-                  }`}
-                >
-                  {isDmPartnerOnline(activeRoom) ? '● Live now' : '● Offline'}
+      <main
+        className={`${
+          mobileShowChat ? 'flex' : 'hidden md:flex'
+        } flex-1 flex-col min-h-0`}
+      >
+        <header className="h-14 px-4 md:px-5 border-b border-zinc-800 bg-zinc-900/50 flex items-center justify-between gap-2 shrink-0">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <button
+              onClick={() => setMobileShowChat(false)}
+              className="md:hidden px-2.5 py-1 rounded-lg bg-zinc-800 text-xs text-zinc-200 hover:bg-zinc-700 shrink-0"
+            >
+              ← Back
+            </button>
+            <div className="min-w-0">
+              <h2 className="font-semibold text-sm flex items-center gap-2 truncate">
+                <span className="truncate">
+                  {activeRoom ? getRoomTitle(activeRoom) : 'Select a Room'}
                 </span>
-              )}
-            </h2>
-            <p className="text-[11px] text-zinc-400 truncate">
-              {activeRoom?.type === 'dm'
-                ? 'Private 1-on-1 Anonymous Chat'
-                : `Live Public Vibe Lounge • ${loungeLiveUsers.length} active here (${loungeLiveUsers
-                    .map((u) => (u.user_id === profile.id ? `@${u.alias} (You)` : `@${u.alias}`))
-                    .join(', ')})`}
-            </p>
+                {activeRoom?.type === 'dm' && (
+                  <span
+                    className={`text-[11px] font-normal shrink-0 ${
+                      isDmPartnerOnline(activeRoom) ? 'text-emerald-400' : 'text-zinc-500'
+                    }`}
+                  >
+                    {isDmPartnerOnline(activeRoom) ? '● Live now' : '● Offline'}
+                  </span>
+                )}
+              </h2>
+              <p className="text-[11px] text-zinc-400 truncate">
+                {activeRoom?.type === 'dm'
+                  ? 'Private 1-on-1 Anonymous Chat'
+                  : `Live Public Vibe Lounge • ${loungeLiveUsers.length} active here (${loungeLiveUsers
+                      .map((u) => (u.user_id === profile.id ? `@${u.alias} (You)` : `@${u.alias}`))
+                      .join(', ')})`}
+              </p>
+            </div>
           </div>
+
+          {/* Moderation actions for 1-on-1 chats */}
+          {activeRoom?.type === 'dm' && (
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                onClick={() => setShowReportModal(true)}
+                className="px-2.5 py-1 rounded-lg border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 text-[11px] text-zinc-300 transition"
+              >
+                Report
+              </button>
+              <button
+                onClick={handleBlockPartner}
+                className="px-2.5 py-1 rounded-lg border border-rose-800/70 bg-rose-950/50 hover:bg-rose-900/60 text-[11px] text-rose-300 transition"
+              >
+                Block
+              </button>
+            </div>
+          )}
         </header>
 
         {statusMsg && (
@@ -625,12 +864,12 @@ export default function ChatLobby({
         )}
 
         <div className="flex-1 overflow-y-auto p-4 space-y-3">
-          {messages.length === 0 ? (
+          {visibleMessages.length === 0 ? (
             <div className="h-full flex items-center justify-center text-xs text-zinc-500">
               No messages yet. Say hi anonymously!
             </div>
           ) : (
-            messages.map((msg) => {
+            visibleMessages.map((msg) => {
               const isMe = msg.sender_id === profile.id
               const senderOnline = Boolean(onlineUsers[msg.sender_id])
               return (
@@ -676,8 +915,8 @@ export default function ChatLobby({
             value={newMessage}
             onChange={(e) => setNewMessage(e.target.value)}
             placeholder={
-              isTrialExpired
-                ? 'Trial expired — upgrade to send messages...'
+              isAccessExpired
+                ? 'Pass expired — upgrade to send messages...'
                 : 'Write an anonymous message...'
             }
             className="flex-1 px-4 py-2.5 rounded-xl bg-zinc-900 border border-zinc-800 focus:border-violet-500 focus:outline-none text-sm"
