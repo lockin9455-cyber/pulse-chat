@@ -27,8 +27,9 @@ export default function LegalPage() {
           <h2 className="text-lg font-semibold text-white">2. Terms & Community Safety</h2>
           <p className="text-sm text-zinc-400 leading-relaxed">
             Users must be at least 18 years of age to register. Harassment, hate speech, spam, scams, and
-            illegal content are strictly prohibited. Violating accounts are permanently suspended upon user
-            report review.
+            illegal content are strictly prohibited. PulseChat enforces automated keyword filtering alongside
+            user reporting and instant blocking to maintain a safe community environment, and violating
+            accounts are permanently suspended upon review.
           </p>
         </section>
 
@@ -37,7 +38,8 @@ export default function LegalPage() {
           <p className="text-sm text-zinc-400 leading-relaxed">
             We collect your email address for authentication, along with your chosen anonymous alias, age
             verification, gender, and vibe preferences. Your email address is never displayed publicly to other
-            users. Payments are processed securely via Razorpay; PulseChat never stores card or UPI credentials.
+            users. Payments are processed securely via our payment partners; PulseChat never stores card or UPI
+            credentials.
           </p>
         </section>
 

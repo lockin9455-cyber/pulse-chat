@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react'
 import { createClient } from '@/lib/supabase/client'
 import { useRouter } from 'next/navigation'
 import UpgradeModal from '@/components/UpgradeModal'
+import { containsRestrictedWord, censorRestrictedWords } from '@/lib/moderation'
 
 type Profile = {
   id: string
@@ -350,6 +351,11 @@ export default function ChatLobby({
 
     if (isAccessExpired) {
       setShowUpgrade(true)
+      return
+    }
+
+    if (containsRestrictedWord(newMessage)) {
+      setStatusMsg('Message blocked: restricted or abusive language is not allowed on PulseChat.')
       return
     }
 
@@ -1059,7 +1065,7 @@ export default function ChatLobby({
                         : 'bg-zinc-900 border border-zinc-800 text-zinc-100 rounded-bl-sm'
                     }`}
                   >
-                    {msg.content}
+                    {censorRestrictedWords(msg.content)}
                   </div>
                 </div>
               )
