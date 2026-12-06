@@ -13,6 +13,8 @@ type Profile = {
   trial_ends_at: string
   subscription_ends_at?: string | null
   blocked_users?: string[]
+  age?: number | null
+  gender?: string | null
 }
 
 type Room = {
@@ -36,6 +38,8 @@ type OnlineUser = {
   user_id: string
   alias: string
   plan_tier?: string
+  age?: number | null
+  gender?: string | null
   active_room_id?: string | null
 }
 
@@ -45,6 +49,19 @@ const REPORT_REASONS = [
   'Inappropriate or explicit content',
   'Impersonation or scam attempt',
 ]
+
+function formatShortBadge(age?: number | null, gender?: string | null) {
+  if (!age && !gender) return ''
+  const gCode =
+    gender === 'female'
+      ? 'F'
+      : gender === 'male'
+      ? 'M'
+      : gender === 'non-binary'
+      ? 'NB'
+      : ''
+  return `${age ?? ''}${gCode}`
+}
 
 export default function ChatLobby({
   profile: initialProfile,
@@ -77,6 +94,11 @@ export default function ChatLobby({
   const [reportReason, setReportReason] = useState(REPORT_REASONS[0])
   const [submittingReport, setSubmittingReport] = useState(false)
 
+  // Mega Pass 1-on-1 Match Filters
+  const [preferredGender, setPreferredGender] = useState<string>('any')
+  const [minAge, setMinAge] = useState<number>(18)
+  const [maxAge, setMaxAge] = useState<number>(35)
+
   const messagesEndRef = useRef<HTMLDivElement>(null)
   const presenceChannelRef = useRef<ReturnType<typeof supabase.channel> | null>(null)
   const activeRoomIdRef = useRef<string | null>(initialLounges[0]?.id || null)
@@ -91,25 +113,38 @@ export default function ChatLobby({
     (profile.plan_tier === 'trial' && hoursLeft !== null && hoursLeft <= 0) ||
     ((profile.plan_tier === 'normal' || profile.plan_tier === 'mega') && isPaidExpired)
 
+  const isActiveMega = profile.plan_tier === 'mega' && !isPaidExpired
+
   const selectRoom = (room: Room) => {
     setActiveRoom(room)
     setMobileShowChat(true)
     setStatusMsg(null)
   }
 
-  // Load blocked users list on mount
+  // Load age, gender, and blocked_users; enforce 18+ onboarding completion
   useEffect(() => {
     supabase
       .from('profiles')
-      .select('blocked_users')
+      .select('age, gender, blocked_users')
       .eq('id', profile.id)
       .single()
       .then(({ data }) => {
-        if (data?.blocked_users) {
+        if (!data) return
+        if (!data.age || data.age < 18 || !data.gender) {
+          router.push('/onboarding')
+          return
+        }
+        setProfile((prev) => ({
+          ...prev,
+          age: data.age,
+          gender: data.gender,
+          blocked_users: data.blocked_users || [],
+        }))
+        if (data.blocked_users) {
           setBlockedIds(data.blocked_users)
         }
       })
-  }, [supabase, profile.id])
+  }, [supabase, profile.id, router])
 
   // 1. Track live users globally via Supabase Realtime Presence
   useEffect(() => {
@@ -136,6 +171,8 @@ export default function ChatLobby({
             user_id: profile.id,
             alias: profile.alias,
             plan_tier: profile.plan_tier,
+            age: profile.age ?? null,
+            gender: profile.gender ?? null,
             active_room_id: activeRoomIdRef.current,
           })
         }
@@ -147,7 +184,7 @@ export default function ChatLobby({
       supabase.removeChannel(channel)
       presenceChannelRef.current = null
     }
-  }, [supabase, profile.id, profile.alias, profile.plan_tier])
+  }, [supabase, profile.id, profile.alias, profile.plan_tier, profile.age, profile.gender])
 
   // Update active room in presence payload when switching rooms
   useEffect(() => {
@@ -156,9 +193,11 @@ export default function ChatLobby({
       user_id: profile.id,
       alias: profile.alias,
       plan_tier: profile.plan_tier,
+      age: profile.age ?? null,
+      gender: profile.gender ?? null,
       active_room_id: activeRoom?.id || null,
     })
-  }, [activeRoom?.id, profile.id, profile.alias, profile.plan_tier])
+  }, [activeRoom?.id, profile.id, profile.alias, profile.plan_tier, profile.age, profile.gender])
 
   // 2. Verify Stripe Checkout return session
   useEffect(() => {
@@ -217,7 +256,7 @@ export default function ChatLobby({
     return otherId ? Boolean(onlineUsers[otherId]) : false
   }
 
-  // 4. Persistent Realtime subscription (no reconnects when aliasMap updates)
+  // 4. Persistent Realtime subscription
   useEffect(() => {
     if (!activeRoom) return
 
@@ -336,7 +375,7 @@ export default function ChatLobby({
   }
 
   const checkDailyDmAllowance = async () => {
-    if (profile.plan_tier === 'mega' && !isPaidExpired) return true
+    if (isActiveMega) return true
 
     const since = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString()
     const { count } = await supabase
@@ -437,13 +476,35 @@ export default function ChatLobby({
 
     const { data: candidates, error } = await supabase
       .from('profiles')
-      .select('id, alias, vibe_tags, plan_tier')
+      .select('id, alias, vibe_tags, plan_tier, age, gender')
       .neq('id', profile.id)
-      .limit(40)
+      .limit(100)
 
-    const unblocked = (candidates || []).filter((c) => !blockedIds.includes(c.id))
+    let eligible = (candidates || []).filter((c) => !blockedIds.includes(c.id))
 
-    if (error || unblocked.length === 0) {
+    // Apply Mega Pass Gender & Age-Range Filters
+    if (isActiveMega) {
+      const safeMin = Math.max(18, Math.min(minAge, maxAge))
+      const safeMax = Math.min(99, Math.max(minAge, maxAge))
+
+      eligible = eligible.filter((c) => {
+        const matchesGender =
+          preferredGender === 'any' || (c.gender && c.gender === preferredGender)
+        const matchesAge =
+          typeof c.age === 'number' && c.age >= safeMin && c.age <= safeMax
+        return matchesGender && matchesAge
+      })
+
+      if (error || eligible.length === 0) {
+        const genderLabel =
+          preferredGender === 'any' ? 'any gender' : preferredGender.toUpperCase()
+        setStatusMsg(
+          `No users currently match your Mega filter (${genderLabel}, ages ${safeMin}–${safeMax}). Widen your age range or set Gender to "Any".`
+        )
+        setMatching(false)
+        return
+      }
+    } else if (error || eligible.length === 0) {
       setStatusMsg(
         'No available users online yet—open an Incognito tab and sign up a 2nd user to test 1-on-1 matching!'
       )
@@ -451,9 +512,9 @@ export default function ChatLobby({
       return
     }
 
-    // Priority matching: 1) Online users first, 2) Mega Pass users prioritized, 3) Shared vibe tags
-    const liveCandidates = unblocked.filter((c) => Boolean(onlineUsers[c.id]))
-    const activePool = liveCandidates.length > 0 ? liveCandidates : unblocked
+    // Prioritize: 1) Currently online users, 2) Mega Pass users, 3) Shared vibe tags
+    const liveCandidates = eligible.filter((c) => Boolean(onlineUsers[c.id]))
+    const activePool = liveCandidates.length > 0 ? liveCandidates : eligible
 
     const megaPriorityPool = activePool.filter(
       (c) => onlineUsers[c.id]?.plan_tier === 'mega' || c.plan_tier === 'mega'
@@ -531,12 +592,13 @@ export default function ChatLobby({
       user_id: profile.id,
       alias: profile.alias,
       plan_tier: profile.plan_tier,
+      age: profile.age ?? null,
+      gender: profile.gender ?? null,
       active_room_id: activeRoom?.id || null,
     },
     ...onlineUsers,
   }).filter((u) => !blockedIds.includes(u.user_id))
 
-  // Deduplicate DMs per partner and filter blocked users
   const uniqueDms = dms.filter((room, index, arr) => {
     const otherId = getDmPartnerId(room)
     if (otherId && blockedIds.includes(otherId)) return false
@@ -549,6 +611,7 @@ export default function ChatLobby({
     : []
 
   const visibleMessages = messages.filter((m) => !blockedIds.includes(m.sender_id))
+  const myBadge = formatShortBadge(profile.age, profile.gender)
 
   return (
     <div className="h-screen bg-zinc-950 text-white flex flex-col md:flex-row overflow-hidden">
@@ -628,7 +691,7 @@ export default function ChatLobby({
         </div>
       )}
 
-      {/* LEFT SIDEBAR (Full-screen on mobile until a room is opened) */}
+      {/* LEFT SIDEBAR */}
       <aside
         className={`${
           mobileShowChat ? 'hidden md:flex' : 'flex flex-1 md:flex-initial'
@@ -669,6 +732,11 @@ export default function ChatLobby({
               <strong className="text-white">
                 @{profile.alias} {profile.plan_tier === 'mega' ? '⚡' : ''}
               </strong>
+              {myBadge && (
+                <span className="ml-1.5 rounded bg-zinc-800 px-1.5 py-0.5 text-[10px] text-zinc-300">
+                  {myBadge}
+                </span>
+              )}
             </span>
             <button
               onClick={() => router.push('/onboarding')}
@@ -679,8 +747,8 @@ export default function ChatLobby({
           </div>
         </div>
 
-        {/* 1-on-1 Match CTA */}
-        <div className="p-3 border-b border-zinc-800">
+        {/* 1-on-1 Match CTA + Mega Gender & Age Filter */}
+        <div className="p-3 border-b border-zinc-800 space-y-2.5">
           <button
             onClick={handleFindMatch}
             disabled={matching}
@@ -688,6 +756,73 @@ export default function ChatLobby({
           >
             {matching ? 'Scanning Vibes...' : '⚡ Find 1-on-1 Vibe Match'}
           </button>
+
+          {/* Mega Exclusive Match Filter Bar */}
+          <div className="rounded-xl border border-zinc-800 bg-zinc-950/80 p-2.5 space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
+                Match Filter (Gender & Age)
+              </span>
+              {isActiveMega ? (
+                <span className="text-[10px] font-semibold text-fuchsia-400">MEGA ⚡ ACTIVE</span>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setShowUpgrade(true)}
+                  className="text-[10px] font-semibold text-violet-400 hover:text-violet-300"
+                >
+                  Unlock Mega ⚡
+                </button>
+              )}
+            </div>
+
+            {isActiveMega ? (
+              <div className="grid grid-cols-3 gap-1.5">
+                <select
+                  value={preferredGender}
+                  onChange={(e) => setPreferredGender(e.target.value)}
+                  aria-label="Preferred Gender"
+                  className="col-span-1 rounded-lg border border-zinc-800 bg-zinc-900 px-2 py-1.5 text-[11px] text-white focus:border-fuchsia-500 focus:outline-none"
+                >
+                  <option value="any">Any</option>
+                  <option value="female">Female</option>
+                  <option value="male">Male</option>
+                  <option value="non-binary">Non-binary</option>
+                </select>
+
+                <div className="col-span-2 flex items-center gap-1">
+                  <input
+                    type="number"
+                    min={18}
+                    max={99}
+                    value={minAge}
+                    onChange={(e) => setMinAge(Math.max(18, Number(e.target.value) || 18))}
+                    aria-label="Minimum Age"
+                    className="w-full rounded-lg border border-zinc-800 bg-zinc-900 px-2 py-1.5 text-[11px] text-center text-white focus:border-fuchsia-500 focus:outline-none"
+                  />
+                  <span className="text-[10px] text-zinc-500">to</span>
+                  <input
+                    type="number"
+                    min={18}
+                    max={99}
+                    value={maxAge}
+                    onChange={(e) => setMaxAge(Math.min(99, Number(e.target.value) || 35))}
+                    aria-label="Maximum Age"
+                    className="w-full rounded-lg border border-zinc-800 bg-zinc-900 px-2 py-1.5 text-[11px] text-center text-white focus:border-fuchsia-500 focus:outline-none"
+                  />
+                </div>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setShowUpgrade(true)}
+                className="w-full flex items-center justify-between rounded-lg border border-dashed border-zinc-800 bg-zinc-900/50 px-2.5 py-1.5 text-[11px] text-zinc-400 hover:border-violet-600/60 hover:text-zinc-200 transition"
+              >
+                <span>Filter by Gender & Age (18+)</span>
+                <span className="text-violet-400 font-medium">🔒 Mega</span>
+              </button>
+            )}
+          </div>
         </div>
 
         {/* WHO IS LIVE RIGHT NOW */}
@@ -698,6 +833,7 @@ export default function ChatLobby({
           <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto">
             {allLiveUsers.map((u) => {
               const isSelf = u.user_id === profile.id
+              const badge = formatShortBadge(u.age, u.gender)
               if (isSelf) {
                 return (
                   <span
@@ -720,7 +856,9 @@ export default function ChatLobby({
                 >
                   <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
                   <span>
-                    @{u.alias} {u.plan_tier === 'mega' ? '⚡' : ''}
+                    @{u.alias}
+                    {badge ? ` • ${badge}` : ''}
+                    {u.plan_tier === 'mega' ? ' ⚡' : ''}
                   </span>
                 </button>
               )
@@ -838,7 +976,6 @@ export default function ChatLobby({
             </div>
           </div>
 
-          {/* Moderation actions for 1-on-1 chats */}
           {activeRoom?.type === 'dm' && (
             <div className="flex items-center gap-1.5 shrink-0">
               <button
