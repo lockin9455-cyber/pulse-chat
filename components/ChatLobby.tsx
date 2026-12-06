@@ -114,6 +114,8 @@ export default function ChatLobby({
     ((profile.plan_tier === 'normal' || profile.plan_tier === 'mega') && isPaidExpired)
 
   const isActiveMega = profile.plan_tier === 'mega' && !isPaidExpired
+  const safeMinAge = Math.max(18, Math.min(minAge, maxAge))
+  const safeMaxAge = Math.min(99, Math.max(minAge, maxAge))
 
   const selectRoom = (room: Room) => {
     setActiveRoom(room)
@@ -474,37 +476,32 @@ export default function ChatLobby({
     setMatching(true)
     setStatusMsg(null)
 
-    const { data: candidates, error } = await supabase
+    let query = supabase
       .from('profiles')
       .select('id, alias, vibe_tags, plan_tier, age, gender')
       .neq('id', profile.id)
-      .limit(100)
 
-    let eligible = (candidates || []).filter((c) => !blockedIds.includes(c.id))
-
-    // Apply Mega Pass Gender & Age-Range Filters
     if (isActiveMega) {
-      const safeMin = Math.max(18, Math.min(minAge, maxAge))
-      const safeMax = Math.min(99, Math.max(minAge, maxAge))
-
-      eligible = eligible.filter((c) => {
-        const matchesGender =
-          preferredGender === 'any' || (c.gender && c.gender === preferredGender)
-        const matchesAge =
-          typeof c.age === 'number' && c.age >= safeMin && c.age <= safeMax
-        return matchesGender && matchesAge
-      })
-
-      if (error || eligible.length === 0) {
-        const genderLabel =
-          preferredGender === 'any' ? 'any gender' : preferredGender.toUpperCase()
-        setStatusMsg(
-          `No users currently match your Mega filter (${genderLabel}, ages ${safeMin}–${safeMax}). Widen your age range or set Gender to "Any".`
-        )
-        setMatching(false)
-        return
+      query = query.gte('age', safeMinAge).lte('age', safeMaxAge)
+      if (preferredGender !== 'any') {
+        query = query.eq('gender', preferredGender)
       }
-    } else if (error || eligible.length === 0) {
+    }
+
+    const { data: candidates, error } = await query.limit(100)
+    const eligible = (candidates || []).filter((c) => !blockedIds.includes(c.id))
+
+    if (isActiveMega && (error || eligible.length === 0)) {
+      const genderLabel =
+        preferredGender === 'any' ? 'any gender' : preferredGender.toUpperCase()
+      setStatusMsg(
+        `No users currently match your Mega filter (${genderLabel}, ages ${safeMinAge}–${safeMaxAge}). Widen your age range or set Gender to "Any".`
+      )
+      setMatching(false)
+      return
+    }
+
+    if (error || eligible.length === 0) {
       setStatusMsg(
         'No available users online yet—open an Incognito tab and sign up a 2nd user to test 1-on-1 matching!'
       )
@@ -598,6 +595,19 @@ export default function ChatLobby({
     },
     ...onlineUsers,
   }).filter((u) => !blockedIds.includes(u.user_id))
+
+  // Apply Mega gender & age filter to the "Who's Live" pill list
+  const visibleLiveUsers: OnlineUser[] = allLiveUsers.filter((u) => {
+    if (u.user_id === profile.id) return true
+    if (!isActiveMega) return true
+
+    const matchesGender =
+      preferredGender === 'any' || (u.gender && u.gender === preferredGender)
+    const matchesAge =
+      typeof u.age === 'number' && u.age >= safeMinAge && u.age <= safeMaxAge
+
+    return Boolean(matchesGender && matchesAge)
+  })
 
   const uniqueDms = dms.filter((room, index, arr) => {
     const otherId = getDmPartnerId(room)
@@ -825,13 +835,21 @@ export default function ChatLobby({
           </div>
         </div>
 
-        {/* WHO IS LIVE RIGHT NOW */}
+        {/* WHO IS LIVE RIGHT NOW (Filtered by Mega Gender & Age criteria) */}
         <div className="px-3 py-2.5 border-b border-zinc-800 bg-zinc-900/60">
-          <p className="text-[11px] uppercase tracking-wider text-zinc-500 px-1 mb-2">
-            Who&apos;s Live ({allLiveUsers.length})
-          </p>
+          <div className="flex items-center justify-between px-1 mb-2">
+            <p className="text-[11px] uppercase tracking-wider text-zinc-500">
+              Who&apos;s Live ({visibleLiveUsers.length})
+            </p>
+            {isActiveMega && (
+              <span className="text-[10px] text-fuchsia-400 font-medium capitalize">
+                {preferredGender === 'any' ? 'All Genders' : `${preferredGender} Only`} •{' '}
+                {safeMinAge}–{safeMaxAge}
+              </span>
+            )}
+          </div>
           <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto">
-            {allLiveUsers.map((u) => {
+            {visibleLiveUsers.map((u) => {
               const isSelf = u.user_id === profile.id
               const badge = formatShortBadge(u.age, u.gender)
               if (isSelf) {
@@ -863,6 +881,13 @@ export default function ChatLobby({
                 </button>
               )
             })}
+
+            {isActiveMega && visibleLiveUsers.length === 1 && (
+              <span className="text-[11px] text-zinc-500 px-1 py-0.5">
+                No {preferredGender === 'any' ? 'matching' : preferredGender} users ({safeMinAge}–
+                {safeMaxAge}) live right now.
+              </span>
+            )}
           </div>
         </div>
 
