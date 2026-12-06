@@ -28,6 +28,14 @@ type Message = {
   content: string
   created_at: string
   sender_alias: string
+  sender_tier?: string
+}
+
+type OnlineUser = {
+  user_id: string
+  alias: string
+  plan_tier?: string
+  active_room_id?: string | null
 }
 
 export default function ChatLobby({
@@ -53,14 +61,69 @@ export default function ChatLobby({
   const [sending, setSending] = useState(false)
   const [showUpgrade, setShowUpgrade] = useState(false)
   const [hoursLeft, setHoursLeft] = useState<number | null>(null)
+  const [onlineUsers, setOnlineUsers] = useState<Record<string, OnlineUser>>({})
 
   const messagesEndRef = useRef<HTMLDivElement>(null)
+  const presenceChannelRef = useRef<ReturnType<typeof supabase.channel> | null>(null)
+  const activeRoomIdRef = useRef<string | null>(initialLounges[0]?.id || null)
   const supabase = createClient()
   const router = useRouter()
+
+  activeRoomIdRef.current = activeRoom?.id || null
 
   const isTrialExpired =
     profile.plan_tier === 'trial' && hoursLeft !== null && hoursLeft <= 0
 
+  // 1. Track live users globally via Supabase Realtime Presence
+  useEffect(() => {
+    const channel = supabase.channel('pulsechat-live-presence', {
+      config: { presence: { key: profile.id } },
+    })
+
+    channel
+      .on('presence', { event: 'sync' }, () => {
+        const state = channel.presenceState<OnlineUser>()
+        const activeMap: Record<string, OnlineUser> = {}
+
+        Object.entries(state).forEach(([userId, presences]) => {
+          if (presences && presences.length > 0) {
+            activeMap[userId] = presences[0]
+          }
+        })
+
+        setOnlineUsers(activeMap)
+      })
+      .subscribe(async (status) => {
+        if (status === 'SUBSCRIBED') {
+          await channel.track({
+            user_id: profile.id,
+            alias: profile.alias,
+            plan_tier: profile.plan_tier,
+            active_room_id: activeRoomIdRef.current,
+          })
+        }
+      })
+
+    presenceChannelRef.current = channel
+
+    return () => {
+      supabase.removeChannel(channel)
+      presenceChannelRef.current = null
+    }
+  }, [supabase, profile.id, profile.alias, profile.plan_tier])
+
+  // Update active room in presence payload when switching rooms
+  useEffect(() => {
+    if (!presenceChannelRef.current) return
+    presenceChannelRef.current.track({
+      user_id: profile.id,
+      alias: profile.alias,
+      plan_tier: profile.plan_tier,
+      active_room_id: activeRoom?.id || null,
+    })
+  }, [activeRoom?.id, profile.id, profile.alias, profile.plan_tier])
+
+  // 2. Verify Stripe Checkout return session
   useEffect(() => {
     const params = new URLSearchParams(window.location.search)
     const sessionId = params.get('session_id')
@@ -82,6 +145,7 @@ export default function ChatLobby({
       .catch(console.error)
   }, [])
 
+  // 3. Compute trial countdown safely in the browser after mount
   useEffect(() => {
     const msLeft = new Date(profile.trial_ends_at).getTime() - Date.now()
     const remaining = Math.max(0, Math.ceil(msLeft / (1000 * 60 * 60)))
@@ -95,33 +159,43 @@ export default function ChatLobby({
   const getRoomTitle = (room: Room) => {
     if (room.type === 'lounge') return room.name || 'Vibe Lounge'
     const otherId = room.participant_ids.find((id) => id !== profile.id)
-    return otherId ? `@${aliasMap[otherId] || 'MysteryUser'}` : 'Private Match'
+    return otherId ? `@${aliasMap[otherId] || onlineUsers[otherId]?.alias || 'MysteryUser'}` : 'Private Match'
   }
 
+  const isDmPartnerOnline = (room: Room) => {
+    if (room.type !== 'dm') return false
+    const otherId = room.participant_ids.find((id) => id !== profile.id)
+    return otherId ? Boolean(onlineUsers[otherId]) : false
+  }
+
+  // 4. Load room messages and subscribe to Realtime inserts
   useEffect(() => {
     if (!activeRoom) return
 
     const loadMessages = async () => {
       const { data } = await supabase
         .from('messages')
-        .select('id, room_id, sender_id, content, created_at, profiles(alias)')
+        .select('id, room_id, sender_id, content, created_at, profiles(alias, plan_tier)')
         .eq('room_id', activeRoom.id)
         .order('created_at', { ascending: true })
         .limit(60)
 
       if (data) {
         const formatted: Message[] = data.map((m: Record<string, unknown>) => {
-          const prof = m.profiles as { alias?: string } | { alias?: string }[] | null
-          const alias = Array.isArray(prof)
-            ? prof[0]?.alias
-            : prof?.alias || aliasMap[m.sender_id as string] || 'Anon'
+          const prof = m.profiles as
+            | { alias?: string; plan_tier?: string }
+            | { alias?: string; plan_tier?: string }[]
+            | null
+          const profileObj = Array.isArray(prof) ? prof[0] : prof
+          const alias = profileObj?.alias || aliasMap[m.sender_id as string] || 'Anon'
           return {
             id: m.id as string,
             room_id: m.room_id as string,
             sender_id: m.sender_id as string,
             content: m.content as string,
             created_at: m.created_at as string,
-            sender_alias: alias || 'Anon',
+            sender_alias: alias,
+            sender_tier: profileObj?.plan_tier || 'trial',
           }
         })
         setMessages(formatted)
@@ -149,20 +223,22 @@ export default function ChatLobby({
             created_at: string
           }
 
-          let senderAlias = aliasMap[incoming.sender_id]
-          if (!senderAlias) {
-            const { data: senderProf } = await supabase
-              .from('profiles')
-              .select('alias')
-              .eq('id', incoming.sender_id)
-              .single()
-            senderAlias = senderProf?.alias || 'Anon'
-            setAliasMap((prev) => ({ ...prev, [incoming.sender_id]: senderAlias }))
-          }
+          const { data: senderProf } = await supabase
+            .from('profiles')
+            .select('alias, plan_tier')
+            .eq('id', incoming.sender_id)
+            .single()
+
+          const senderAlias = senderProf?.alias || aliasMap[incoming.sender_id] || 'Anon'
+          const senderTier =
+            senderProf?.plan_tier ||
+            (incoming.sender_id === profile.id ? profile.plan_tier : 'trial')
+
+          setAliasMap((prev) => ({ ...prev, [incoming.sender_id]: senderAlias }))
 
           setMessages((prev) => {
             if (prev.some((m) => m.id === incoming.id)) return prev
-            return [...prev, { ...incoming, sender_alias: senderAlias }]
+            return [...prev, { ...incoming, sender_alias: senderAlias, sender_tier: senderTier }]
           })
         }
       )
@@ -171,7 +247,7 @@ export default function ChatLobby({
     return () => {
       supabase.removeChannel(channel)
     }
-  }, [activeRoom, supabase, aliasMap])
+  }, [activeRoom, supabase, aliasMap, profile.id, profile.plan_tier])
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
@@ -232,10 +308,14 @@ export default function ChatLobby({
       return
     }
 
-    const sharedVibeCandidates = candidates.filter((c) =>
+    // Prioritize users who are currently online, then match shared vibe tags
+    const liveCandidates = candidates.filter((c) => Boolean(onlineUsers[c.id]))
+    const activePool = liveCandidates.length > 0 ? liveCandidates : candidates
+
+    const sharedVibeCandidates = activePool.filter((c) =>
       (c.vibe_tags || []).some((tag: string) => profile.vibe_tags.includes(tag))
     )
-    const pool = sharedVibeCandidates.length > 0 ? sharedVibeCandidates : candidates
+    const pool = sharedVibeCandidates.length > 0 ? sharedVibeCandidates : activePool
     const chosen = pool[Math.floor(Math.random() * pool.length)]
 
     setAliasMap((prev) => ({ ...prev, [chosen.id]: chosen.alias }))
@@ -271,10 +351,18 @@ export default function ChatLobby({
   }
 
   const handleLogout = async () => {
+    if (presenceChannelRef.current) {
+      await supabase.removeChannel(presenceChannelRef.current)
+    }
     await supabase.auth.signOut()
     router.push('/login')
     router.refresh()
   }
+
+  const liveCount = Math.max(1, Object.keys(onlineUsers).length)
+  const loungeLiveCount = activeRoom
+    ? Object.values(onlineUsers).filter((u) => u.active_room_id === activeRoom.id).length
+    : 0
 
   return (
     <div className="h-screen bg-zinc-950 text-white flex flex-col md:flex-row overflow-hidden">
@@ -296,8 +384,18 @@ export default function ChatLobby({
       {/* LEFT SIDEBAR */}
       <aside className="w-full md:w-80 bg-zinc-900 border-b md:border-b-0 md:border-r border-zinc-800 flex flex-col shrink-0">
         <div className="p-4 border-b border-zinc-800 space-y-2">
-          <div className="flex items-center justify-between">
-            <span className="font-bold text-lg tracking-tight text-violet-400">PulseChat</span>
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <span className="font-bold text-lg tracking-tight text-violet-400">PulseChat</span>
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-950/80 border border-emerald-700/60 px-2 py-0.5 text-[11px] font-medium text-emerald-300">
+                <span className="relative flex h-2 w-2">
+                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
+                  <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-400" />
+                </span>
+                {liveCount} Live
+              </span>
+            </div>
+
             <button
               onClick={() => setShowUpgrade(true)}
               className="text-[11px] px-2.5 py-0.5 rounded-full bg-violet-950 hover:bg-violet-900 border border-violet-700 text-violet-300 transition"
@@ -372,19 +470,28 @@ export default function ChatLobby({
               </p>
             ) : (
               <div className="space-y-1">
-                {dms.map((room) => (
-                  <button
-                    key={room.id}
-                    onClick={() => setActiveRoom(room)}
-                    className={`w-full text-left px-3 py-2 rounded-xl text-sm transition ${
-                      activeRoom?.id === room.id
-                        ? 'bg-fuchsia-600/20 border border-fuchsia-500/40 text-white font-medium'
-                        : 'text-zinc-400 hover:bg-zinc-800/60 hover:text-zinc-200'
-                    }`}
-                  >
-                    {getRoomTitle(room)}
-                  </button>
-                ))}
+                {dms.map((room) => {
+                  const online = isDmPartnerOnline(room)
+                  return (
+                    <button
+                      key={room.id}
+                      onClick={() => setActiveRoom(room)}
+                      className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-sm transition ${
+                        activeRoom?.id === room.id
+                          ? 'bg-fuchsia-600/20 border border-fuchsia-500/40 text-white font-medium'
+                          : 'text-zinc-400 hover:bg-zinc-800/60 hover:text-zinc-200'
+                      }`}
+                    >
+                      <span className="truncate">{getRoomTitle(room)}</span>
+                      <span
+                        className={`h-2 w-2 rounded-full shrink-0 ${
+                          online ? 'bg-emerald-400' : 'bg-zinc-600'
+                        }`}
+                        title={online ? 'Online now' : 'Offline'}
+                      />
+                    </button>
+                  )
+                })}
               </div>
             )}
           </div>
@@ -405,13 +512,22 @@ export default function ChatLobby({
       <main className="flex-1 flex flex-col min-h-0">
         <header className="h-14 px-5 border-b border-zinc-800 bg-zinc-900/50 flex items-center justify-between shrink-0">
           <div>
-            <h2 className="font-semibold text-sm">
-              {activeRoom ? getRoomTitle(activeRoom) : 'Select a Room'}
+            <h2 className="font-semibold text-sm flex items-center gap-2">
+              <span>{activeRoom ? getRoomTitle(activeRoom) : 'Select a Room'}</span>
+              {activeRoom?.type === 'dm' && (
+                <span
+                  className={`text-[11px] font-normal ${
+                    isDmPartnerOnline(activeRoom) ? 'text-emerald-400' : 'text-zinc-500'
+                  }`}
+                >
+                  {isDmPartnerOnline(activeRoom) ? '● Live now' : '● Offline'}
+                </span>
+              )}
             </h2>
             <p className="text-[11px] text-zinc-400">
               {activeRoom?.type === 'dm'
                 ? 'Private 1-on-1 Anonymous Chat'
-                : 'Live Public Vibe Lounge'}
+                : `Live Public Vibe Lounge • ${Math.max(1, loungeLiveCount)} active here`}
             </p>
           </div>
         </header>
@@ -436,7 +552,9 @@ export default function ChatLobby({
                   className={`flex flex-col ${isMe ? 'items-end' : 'items-start'}`}
                 >
                   <span className="text-[11px] text-zinc-500 mb-1 px-1">
-                    {isMe ? 'You' : `@${msg.sender_alias}`}
+                    {isMe
+                      ? `You${profile.plan_tier === 'mega' ? ' ⚡' : ''}`
+                      : `@${msg.sender_alias}${msg.sender_tier === 'mega' ? ' ⚡' : ''}`}
                   </span>
                   <div
                     className={`max-w-md px-4 py-2.5 rounded-2xl text-sm leading-relaxed ${
