@@ -25,6 +25,7 @@ export default function OnboardingPage() {
   const [age, setAge] = useState('')
   const [gender, setGender] = useState('')
   const [selectedVibes, setSelectedVibes] = useState<string[]>(['🌙 Late Night Talks'])
+  const [hasExistingProfile, setHasExistingProfile] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
   const [initialLoading, setInitialLoading] = useState(true)
@@ -45,11 +46,12 @@ export default function OnboardingPage() {
 
       const { data: prof } = await supabase
         .from('profiles')
-        .select('alias, age, gender, vibe_tags')
+        .select('id, alias, age, gender, vibe_tags')
         .eq('id', user.id)
-        .single()
+        .maybeSingle()
 
       if (prof) {
+        setHasExistingProfile(true)
         if (prof.alias) setAlias(prof.alias)
         if (prof.age) setAge(String(prof.age))
         if (prof.gender) setGender(prof.gender)
@@ -116,21 +118,21 @@ export default function OnboardingPage() {
       return
     }
 
-    const { error: upsertError } = await supabase.from('profiles').upsert(
-      {
-        id: user.id,
-        alias: cleanAlias,
-        age: numericAge,
-        gender,
-        vibe_tags: selectedVibes,
-      },
-      { onConflict: 'id' }
-    )
+    const payload = {
+      alias: cleanAlias,
+      age: numericAge,
+      gender,
+      vibe_tags: selectedVibes,
+    }
+
+    const { error: saveError } = hasExistingProfile
+      ? await supabase.from('profiles').update(payload).eq('id', user.id)
+      : await supabase.from('profiles').insert({ id: user.id, ...payload })
 
     setLoading(false)
 
-    if (upsertError) {
-      setError(upsertError.message)
+    if (saveError) {
+      setError(saveError.message)
       return
     }
 
