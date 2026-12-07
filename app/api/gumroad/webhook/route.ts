@@ -15,7 +15,6 @@ export async function POST(req: NextRequest) {
   const params = new URLSearchParams(rawBody)
 
   const sellerId = (params.get('seller_id') || '').trim()
-  console.log('GUMROAD_SELLER_ID:', sellerId)
 
   if (expectedSellerId && sellerId && sellerId !== expectedSellerId) {
     return NextResponse.json({ error: 'Invalid seller_id' }, { status: 403 })
