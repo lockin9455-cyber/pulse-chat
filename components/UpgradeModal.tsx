@@ -1,6 +1,7 @@
 ﻿'use client'
 
 import { useEffect, useState } from 'react'
+import { createClient } from '@/lib/supabase/client'
 
 export default function UpgradeModal({
   isOpen,
@@ -16,21 +17,36 @@ export default function UpgradeModal({
   onUpgraded: (newTier: string, endsAt: string) => void
 }) {
   const [userId, setUserId] = useState<string | null>(null)
+  const [detectedGuest, setDetectedGuest] = useState(currentTier === 'guest')
+  const [email, setEmail] = useState('')
+  const [password, setPassword] = useState('')
+  const [claimingTrial, setClaimingTrial] = useState(false)
+  const [trialNotice, setTrialNotice] = useState<string | null>(null)
   const [waitingTier, setWaitingTier] = useState<'normal' | 'mega' | null>(null)
   const [error, setError] = useState<string | null>(null)
 
+  const supabase = createClient()
   const normalUrl = process.env.NEXT_PUBLIC_GUMROAD_NORMAL_URL || ''
   const megaUrl = process.env.NEXT_PUBLIC_GUMROAD_MEGA_URL || ''
+  const isGuest = currentTier === 'guest' || detectedGuest
 
   useEffect(() => {
     if (!isOpen) return
+
+    supabase.auth.getUser().then(({ data: { user } }) => {
+      if (user) {
+        setUserId(user.id)
+        setDetectedGuest(Boolean(user.is_anonymous))
+      }
+    })
+
     fetch('/api/gumroad/status')
       .then((r) => r.json())
       .then((d) => {
         if (d?.userId) setUserId(d.userId)
       })
       .catch(() => {})
-  }, [isOpen])
+  }, [isOpen, supabase])
 
   useEffect(() => {
     if (!isOpen || !waitingTier) return
@@ -60,6 +76,42 @@ export default function UpgradeModal({
 
   if (!isOpen) return null
 
+  const handleClaimTrial = async (e: React.FormEvent) => {
+    e.preventDefault()
+    setError(null)
+    setTrialNotice(null)
+    setClaimingTrial(true)
+
+    const { data, error: updateError } = await supabase.auth.updateUser({
+      email: email.trim(),
+      password,
+    })
+
+    if (updateError) {
+      setError(updateError.message)
+      setClaimingTrial(false)
+      return
+    }
+
+    await supabase.auth.refreshSession()
+    const {
+      data: { user: refreshedUser },
+    } = await supabase.auth.getUser()
+
+    setClaimingTrial(false)
+
+    if (refreshedUser && !refreshedUser.is_anonymous) {
+      window.location.reload()
+      return
+    }
+
+    setTrialNotice(
+      data.user?.new_email
+        ? `Verification link sent to ${data.user.new_email}. Click it to unlock your 72-hour free trial and keep your chats!`
+        : 'Account saved! Check your email inbox to confirm your address, then refresh.'
+    )
+  }
+
   const handleBuy = (tier: 'normal' | 'mega') => {
     setError(null)
     const baseUrl = tier === 'mega' ? megaUrl : normalUrl
@@ -88,13 +140,23 @@ export default function UpgradeModal({
         <div className="flex items-start justify-between gap-3">
           <div>
             <span className="text-[11px] font-semibold uppercase tracking-wider text-violet-400">
-              {isExpired ? 'Access Expired' : 'Upgrade Your Vibe'}
+              {isGuest
+                ? 'Guest Preview Limit'
+                : isExpired
+                ? 'Access Expired'
+                : 'Upgrade Your Vibe'}
             </span>
             <h2 className="text-2xl font-bold text-white mt-0.5">
-              {isExpired ? 'Renew Your PulseChat Pass' : 'Unlock Full PulseChat Access'}
+              {isGuest
+                ? 'Unlock Your 72-Hour Free Trial'
+                : isExpired
+                ? 'Renew Your PulseChat Pass'
+                : 'Unlock Full PulseChat Access'}
             </h2>
             <p className="text-xs text-zinc-400 mt-1">
-              Instant activation • Pay via UPI, Debit/Credit Card, or PayPal
+              {isGuest
+                ? 'Save your guest session with an email & password for 3 days free — or jump straight to a pass below'
+                : 'Instant activation • Pay via UPI, Debit/Credit Card, or PayPal'}
             </p>
           </div>
           {!isExpired && (
@@ -102,6 +164,7 @@ export default function UpgradeModal({
               onClick={() => {
                 setWaitingTier(null)
                 setError(null)
+                setTrialNotice(null)
                 onClose()
               }}
               className="rounded-lg px-2.5 py-1 text-zinc-400 hover:bg-zinc-900 hover:text-white"
@@ -115,6 +178,58 @@ export default function UpgradeModal({
           <div className="rounded-xl border border-rose-700/60 bg-rose-950/60 px-4 py-2.5 text-xs text-rose-200">
             {error}
           </div>
+        )}
+
+        {trialNotice && (
+          <div className="rounded-xl border border-emerald-700/60 bg-emerald-950/60 px-4 py-2.5 text-xs text-emerald-200">
+            {trialNotice}
+          </div>
+        )}
+
+        {/* GUEST TO 72-HOUR FREE TRIAL CONVERSION FORM */}
+        {isGuest && (
+          <form
+            onSubmit={handleClaimTrial}
+            className="rounded-2xl border border-violet-500/50 bg-violet-950/20 p-4 space-y-3"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-sm font-bold text-white">
+                Claim 72-Hour Free Trial ($0)
+              </h3>
+              <span className="rounded-full bg-violet-600/30 border border-violet-500/40 px-2.5 py-0.5 text-[10px] font-semibold text-violet-200">
+                FREE 3 DAYS
+              </span>
+            </div>
+            <p className="text-xs text-zinc-300">
+              Keep your current chats and get up to 5 new 1-on-1 matches/day + unlimited Group Lounges for 72 hours.
+            </p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <input
+                type="email"
+                required
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="Email (never shown publicly)"
+                className="w-full px-3 py-2 rounded-xl bg-zinc-950 border border-zinc-800 focus:border-violet-500 focus:outline-none text-xs text-white"
+              />
+              <input
+                type="password"
+                required
+                minLength={6}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="Create password (min 6 chars)"
+                className="w-full px-3 py-2 rounded-xl bg-zinc-950 border border-zinc-800 focus:border-violet-500 focus:outline-none text-xs text-white"
+              />
+            </div>
+            <button
+              type="submit"
+              disabled={claimingTrial}
+              className="w-full py-2.5 px-4 rounded-xl bg-violet-600 hover:bg-violet-500 text-xs font-semibold text-white transition disabled:opacity-50"
+            >
+              {claimingTrial ? 'Activating 72-Hour Trial...' : 'Create Free Account & Keep Chatting'}
+            </button>
+          </form>
         )}
 
         {waitingTier && (

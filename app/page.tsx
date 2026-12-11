@@ -1,3 +1,4 @@
+import { GuestEntryCard } from "@/components/GuestEntryCard";
 import WindowGate from '@/components/WindowGate'
 import { Suspense } from 'react'
 import { connection } from 'next/server'

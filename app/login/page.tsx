@@ -3,6 +3,7 @@
 import { useState } from 'react'
 import { createClient } from '@/lib/supabase/client'
 import { useRouter } from 'next/navigation'
+import { GuestEntryCard } from '@/components/GuestEntryCard'
 
 export default function LoginPage() {
   const [email, setEmail] = useState('')
@@ -41,6 +42,16 @@ export default function LoginPage() {
           <p className="text-sm text-zinc-400">
             100% Anonymous Campus & Vibe Chat. 3-Day Free Trial.
           </p>
+        </div>
+
+        <GuestEntryCard />
+
+        <div className="relative flex items-center py-1">
+          <div className="flex-grow border-t border-zinc-800" />
+          <span className="mx-3 flex-shrink text-xs text-zinc-500">
+            or continue with email
+          </span>
+          <div className="flex-grow border-t border-zinc-800" />
         </div>
 
         <form onSubmit={handleAuth} className="space-y-4">

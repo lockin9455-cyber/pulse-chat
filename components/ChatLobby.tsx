@@ -76,6 +76,7 @@ export default function ChatLobby({
   initialAliasMap: Record<string, string>
 }) {
   const [profile, setProfile] = useState<Profile>(initialProfile)
+  const [isGuest, setIsGuest] = useState(false)
   const [lounges] = useState<Room[]>(initialLounges)
   const [dms, setDms] = useState<Room[]>(initialDms)
   const [activeRoom, setActiveRoom] = useState<Room | null>(initialLounges[0] || null)
@@ -111,10 +112,11 @@ export default function ChatLobby({
   aliasMapRef.current = aliasMap
 
   const isAccessExpired =
-    (profile.plan_tier === 'trial' && hoursLeft !== null && hoursLeft <= 0) ||
-    ((profile.plan_tier === 'normal' || profile.plan_tier === 'mega') && isPaidExpired)
+    !isGuest &&
+    ((profile.plan_tier === 'trial' && hoursLeft !== null && hoursLeft <= 0) ||
+      ((profile.plan_tier === 'normal' || profile.plan_tier === 'mega') && isPaidExpired))
 
-  const isActiveMega = profile.plan_tier === 'mega' && !isPaidExpired
+  const isActiveMega = !isGuest && profile.plan_tier === 'mega' && !isPaidExpired
   const safeMinAge = Math.max(18, Math.min(minAge, maxAge))
   const safeMaxAge = Math.min(99, Math.max(minAge, maxAge))
 
@@ -124,29 +126,55 @@ export default function ChatLobby({
     setStatusMsg(null)
   }
 
-  // Load age, gender, and blocked_users; enforce 18+ onboarding completion
+  // Detect anonymous guest status & load profile details (skip /onboarding redirect for guests)
   useEffect(() => {
-    supabase
-      .from('profiles')
-      .select('age, gender, blocked_users')
-      .eq('id', profile.id)
-      .single()
-      .then(({ data }) => {
-        if (!data) return
-        if (!data.age || data.age < 18 || !data.gender) {
+    let cancelled = false
+
+    const initUserAndProfile = async () => {
+      const {
+        data: { user },
+      } = await supabase.auth.getUser()
+      const guestFlag = Boolean(user?.is_anonymous)
+      if (!cancelled) {
+        setIsGuest(guestFlag)
+      }
+
+      const { data } = await supabase
+        .from('profiles')
+        .select('age, gender, blocked_users')
+        .eq('id', profile.id)
+        .single()
+
+      if (cancelled) return
+
+      if (!data) {
+        if (!guestFlag) {
           router.push('/onboarding')
-          return
         }
-        setProfile((prev) => ({
-          ...prev,
-          age: data.age,
-          gender: data.gender,
-          blocked_users: data.blocked_users || [],
-        }))
-        if (data.blocked_users) {
-          setBlockedIds(data.blocked_users)
-        }
-      })
+        return
+      }
+
+      if (!guestFlag && (!data.age || data.age < 18 || !data.gender)) {
+        router.push('/onboarding')
+        return
+      }
+
+      setProfile((prev) => ({
+        ...prev,
+        age: data.age,
+        gender: data.gender,
+        blocked_users: data.blocked_users || [],
+      }))
+      if (data.blocked_users) {
+        setBlockedIds(data.blocked_users)
+      }
+    }
+
+    initUserAndProfile()
+
+    return () => {
+      cancelled = true
+    }
   }, [supabase, profile.id, router])
 
   // 1. Track live users globally via Supabase Realtime Presence
@@ -173,7 +201,7 @@ export default function ChatLobby({
           await channel.track({
             user_id: profile.id,
             alias: profile.alias,
-            plan_tier: profile.plan_tier,
+            plan_tier: isGuest ? 'guest' : profile.plan_tier,
             age: profile.age ?? null,
             gender: profile.gender ?? null,
             active_room_id: activeRoomIdRef.current,
@@ -187,7 +215,7 @@ export default function ChatLobby({
       supabase.removeChannel(channel)
       presenceChannelRef.current = null
     }
-  }, [supabase, profile.id, profile.alias, profile.plan_tier, profile.age, profile.gender])
+  }, [supabase, profile.id, profile.alias, profile.plan_tier, profile.age, profile.gender, isGuest])
 
   // Update active room in presence payload when switching rooms
   useEffect(() => {
@@ -195,12 +223,12 @@ export default function ChatLobby({
     presenceChannelRef.current.track({
       user_id: profile.id,
       alias: profile.alias,
-      plan_tier: profile.plan_tier,
+      plan_tier: isGuest ? 'guest' : profile.plan_tier,
       age: profile.age ?? null,
       gender: profile.gender ?? null,
       active_room_id: activeRoom?.id || null,
     })
-  }, [activeRoom?.id, profile.id, profile.alias, profile.plan_tier, profile.age, profile.gender])
+  }, [activeRoom?.id, profile.id, profile.alias, profile.plan_tier, profile.age, profile.gender, isGuest])
 
   // 2. Verify Stripe Checkout return session
   useEffect(() => {
@@ -226,6 +254,12 @@ export default function ChatLobby({
 
   // 3. Compute trial & paid subscription expiration safely after mount
   useEffect(() => {
+    if (isGuest || !profile.trial_ends_at) {
+      setHoursLeft(null)
+      setIsPaidExpired(false)
+      return
+    }
+
     const now = Date.now()
     const msLeft = new Date(profile.trial_ends_at).getTime() - now
     const remaining = Math.max(0, Math.ceil(msLeft / (1000 * 60 * 60)))
@@ -240,7 +274,7 @@ export default function ChatLobby({
     if ((profile.plan_tier === 'trial' && remaining <= 0) || paidExpired) {
       setShowUpgrade(true)
     }
-  }, [profile.trial_ends_at, profile.plan_tier, profile.subscription_ends_at])
+  }, [isGuest, profile.trial_ends_at, profile.plan_tier, profile.subscription_ends_at])
 
   const getDmPartnerId = (room: Room) =>
     room.participant_ids.find((id) => id !== profile.id) || null
@@ -442,6 +476,28 @@ export default function ChatLobby({
       return
     }
 
+    // Server-side 2-match limit for anonymous guest users
+    if (isGuest) {
+      const { data: guestAllowed, error: guestErr } = await supabase.rpc('consume_guest_match', {
+        max_matches: 2,
+      })
+
+      if (guestErr) {
+        setMatching(false)
+        setStatusMsg(guestErr.message)
+        return
+      }
+
+      if (!guestAllowed) {
+        setMatching(false)
+        setStatusMsg(
+          'You have used your 2 free guest matches! Create a free account to unlock your 72-hour trial.'
+        )
+        setShowUpgrade(true)
+        return
+      }
+    }
+
     const allowed = await checkDailyDmAllowance()
     if (!allowed) {
       setMatching(false)
@@ -594,7 +650,7 @@ export default function ChatLobby({
     [profile.id]: {
       user_id: profile.id,
       alias: profile.alias,
-      plan_tier: profile.plan_tier,
+      plan_tier: isGuest ? 'guest' : profile.plan_tier,
       age: profile.age ?? null,
       gender: profile.gender ?? null,
       active_room_id: activeRoom?.id || null,
@@ -634,7 +690,7 @@ export default function ChatLobby({
       <UpgradeModal
         isOpen={showUpgrade}
         isExpired={isAccessExpired}
-        currentTier={profile.plan_tier}
+        currentTier={isGuest ? 'guest' : profile.plan_tier}
         onClose={() => setShowUpgrade(false)}
         onUpgraded={(newTier, endsAt) => {
           setProfile((prev) => ({
@@ -730,7 +786,9 @@ export default function ChatLobby({
               onClick={() => setShowUpgrade(true)}
               className="text-[11px] px-2.5 py-0.5 rounded-full bg-violet-950 hover:bg-violet-900 border border-violet-700 text-violet-300 transition"
             >
-              {profile.plan_tier === 'trial'
+              {isGuest
+                ? 'Guest (2 Free) • Claim 72h'
+                : profile.plan_tier === 'trial'
                 ? hoursLeft === null
                   ? 'Trial • Upgrade'
                   : hoursLeft > 0
@@ -746,7 +804,7 @@ export default function ChatLobby({
             <span>
               Mask:{' '}
               <strong className="text-white">
-                @{profile.alias} {profile.plan_tier === 'mega' ? '⚡' : ''}
+                @{profile.alias} {!isGuest && profile.plan_tier === 'mega' ? '⚡' : ''}
               </strong>
               {myBadge && (
                 <span className="ml-1.5 rounded bg-zinc-800 px-1.5 py-0.5 text-[10px] text-zinc-300">
@@ -755,10 +813,10 @@ export default function ChatLobby({
               )}
             </span>
             <button
-              onClick={() => router.push('/onboarding')}
+              onClick={() => (isGuest ? setShowUpgrade(true) : router.push('/onboarding'))}
               className="text-violet-400 hover:underline"
             >
-              Edit
+              {isGuest ? 'Claim Trial' : 'Edit'}
             </button>
           </div>
         </div>
@@ -1054,7 +1112,7 @@ export default function ChatLobby({
                     )}
                     <span>
                       {isMe
-                        ? `You${profile.plan_tier === 'mega' ? ' ⚡' : ''}`
+                        ? `You${!isGuest && profile.plan_tier === 'mega' ? ' ⚡' : ''}`
                         : `@${msg.sender_alias}${msg.sender_tier === 'mega' ? ' ⚡' : ''}`}
                     </span>
                   </span>
