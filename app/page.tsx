@@ -1,3 +1,4 @@
+import WindowGate from '@/components/WindowGate'
 import { Suspense } from 'react'
 import { connection } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
@@ -63,12 +64,21 @@ async function AuthenticatedLobby() {
   }
 
   return (
-    <ChatLobby
-      profile={profile}
-      initialLounges={(lounges as never[]) || []}
-      initialDms={(dms as never[]) || []}
-      initialAliasMap={initialAliasMap}
-    />
+    <div className="min-h-screen bg-zinc-950 flex items-center justify-center p-4">
+      <WindowGate
+        discordUrl="https://discord.gg/YOUR_INVITE"
+        gumroadPassUrl="https://YOUR_GUMROAD_LINK"
+      >
+        <div className="w-full">
+          <ChatLobby
+            profile={profile}
+            initialLounges={(lounges as never[]) || []}
+            initialDms={(dms as never[]) || []}
+            initialAliasMap={initialAliasMap}
+          />
+        </div>
+      </WindowGate>
+    </div>
   )
 }
 
