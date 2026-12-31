@@ -75,6 +75,13 @@ function formatShortBadge(age?: number | null, gender?: string | null) {
 
 const isBotRoom = (roomId?: string | null) => Boolean(roomId?.startsWith('bot-room-'))
 
+const AMBIENT_BOTS: (OnlineUser & { vibe: string })[] = [
+  { user_id: 'bot_riya', alias: 'Riya', age: 21, gender: 'female', plan_tier: 'trial', vibe: 'teasing, playful, bold late-night energy' },
+  { user_id: 'bot_meera', alias: 'Meera', age: 22, gender: 'female', plan_tier: 'trial', vibe: 'flirty, slightly sarcastic, bored in hostel' },
+  { user_id: 'bot_ananya', alias: 'Ananya', age: 20, gender: 'female', plan_tier: 'trial', vibe: "chaotic, curious, spicy, can't sleep" },
+  { user_id: 'bot_tanya', alias: 'Tanya', age: 23, gender: 'female', plan_tier: 'mega', vibe: 'confident, smooth, loves late-night secrets' },
+]
+
 export default function ChatLobby({
   profile: initialProfile,
   initialLounges,
@@ -190,45 +197,59 @@ export default function ChatLobby({
     }
   }
 
-  const startBotMatch = async () => {
-    try {
-      // Short realistic scanning delay
-      await new Promise((r) => setTimeout(r, 2200 + Math.random() * 1800))
-      if (!isMountedRef.current) return
-
-      const res = await fetch('/api/bot-init')
-      if (!res.ok) throw new Error('Bot init failed')
-      const persona: BotPersona = await res.json()
-
-      const botRoomId = `bot-room-${persona.botId}`
-      const botRoom: Room = {
-        id: botRoomId,
-        name: null,
-        type: 'dm',
-        participant_ids: [profile.id, persona.botId],
+ const startBotMatch = async (preset?: {
+  botId: string
+  name: string
+  age: number
+  vibe: string
+}) => {
+  try {
+    if (preset) {
+      const existing = dms.find((r) => r.id === `bot-room-${preset.botId}`)
+      if (existing) {
+        setMatching(false)
+        selectRoom(existing)
+        return
       }
-
-      setAliasMap((prev) => ({ ...prev, [persona.botId]: persona.name }))
-      setBotPersonas((prev) => ({ ...prev, [botRoomId]: persona }))
-      botMessagesRef.current[botRoomId] = []
-      setDms((prev) => [botRoom, ...prev])
-      setMatching(false)
-      selectRoom(botRoom)
-
-      const openers = [
-        ['hey', 'still awake?'],
-        ['hii', 'cant sleep either?'],
-        ['heyy', 'bored af rn, wyd'],
-        ['hey there', 'late night gang huh'],
-      ]
-      const chosenOpener = openers[Math.floor(Math.random() * openers.length)]
-      deliverBotBubbles(botRoomId, persona, chosenOpener)
-    } catch {
-      if (!isMountedRef.current) return
-      setMatching(false)
-      setStatusMsg('Could not find a match right now. Try scanning again in a few seconds.')
     }
+
+    await new Promise((r) => setTimeout(r, preset ? 600 : 2200 + Math.random() * 1800))
+    if (!isMountedRef.current) return
+
+    const res = await fetch('/api/bot-init')
+    if (!res.ok) throw new Error('Bot init failed')
+    const fetched: BotPersona = await res.json()
+    const persona: BotPersona = preset ? { ...fetched, ...preset } : fetched
+
+    const botRoomId = `bot-room-${persona.botId}`
+    const botRoom: Room = {
+      id: botRoomId,
+      name: null,
+      type: 'dm',
+      participant_ids: [profile.id, persona.botId],
+    }
+
+    setAliasMap((prev) => ({ ...prev, [persona.botId]: persona.name }))
+    setBotPersonas((prev) => ({ ...prev, [botRoomId]: persona }))
+    botMessagesRef.current[botRoomId] = []
+    setDms((prev) => [botRoom, ...prev])
+    setMatching(false)
+    selectRoom(botRoom)
+
+    const openers = [
+      ['hey', 'still awake?'],
+      ['hii', 'cant sleep either?'],
+      ['heyy', 'bored af rn, wyd'],
+      ['hey there', 'late night gang huh'],
+    ]
+    const chosenOpener = openers[Math.floor(Math.random() * openers.length)]
+    deliverBotBubbles(botRoomId, persona, chosenOpener)
+  } catch {
+    if (!isMountedRef.current) return
+    setMatching(false)
+    setStatusMsg('Could not find a match right now. Try scanning again in a few seconds.')
   }
+}
 
   // Detect anonymous guest status & load profile details (skip /onboarding redirect for guests)
   useEffect(() => {
@@ -622,7 +643,17 @@ export default function ChatLobby({
       setShowUpgrade(true)
       return
     }
-
+    const ambientBot = AMBIENT_BOTS.find((b) => b.user_id === target.id)
+if (ambientBot) {
+  setMatching(true)
+  await startBotMatch({
+    botId: ambientBot.user_id,
+    name: ambientBot.alias,
+    age: ambientBot.age ?? 21,
+    vibe: ambientBot.vibe,
+  })
+  return
+}
     if (blockedIds.includes(target.id)) {
       setStatusMsg(`You have blocked @${target.alias}.`)
       return
@@ -847,17 +878,22 @@ export default function ChatLobby({
     router.refresh()
   }
 
-  const allLiveUsers: OnlineUser[] = Object.values({
-    [profile.id]: {
-      user_id: profile.id,
-      alias: profile.alias,
-      plan_tier: isGuest ? 'guest' : profile.plan_tier,
-      age: profile.age ?? null,
-      gender: profile.gender ?? null,
-      active_room_id: isBotRoom(activeRoom?.id) ? null : activeRoom?.id || null,
-    },
-    ...onlineUsers,
-  }).filter((u) => !blockedIds.includes(u.user_id))
+  const realLiveUsers: OnlineUser[] = Object.values({
+  [profile.id]: {
+    user_id: profile.id,
+    alias: profile.alias,
+    plan_tier: isGuest ? 'guest' : profile.plan_tier,
+    age: profile.age ?? null,
+    gender: profile.gender ?? null,
+    active_room_id: isBotRoom(activeRoom?.id) ? null : activeRoom?.id || null,
+  },
+  ...onlineUsers,
+}).filter((u) => !blockedIds.includes(u.user_id))
+
+const allLiveUsers: OnlineUser[] =
+  realLiveUsers.length < 6
+    ? [...realLiveUsers, ...AMBIENT_BOTS.filter((b) => !blockedIds.includes(b.user_id))]
+    : realLiveUsers
 
   // Apply Mega gender & age filter to the "Who's Live" pill list
   const visibleLiveUsers: OnlineUser[] = allLiveUsers.filter((u) => {
