@@ -44,6 +44,15 @@ type OnlineUser = {
   active_room_id?: string | null
 }
 
+type BotPersona = {
+  botId: string
+  name: string
+  age: number
+  vibe: string
+  city: string
+  userCity?: string
+}
+
 const REPORT_REASONS = [
   'Spam or promotional links',
   'Harassment or abusive language',
@@ -63,6 +72,8 @@ function formatShortBadge(age?: number | null, gender?: string | null) {
       : ''
   return `${age ?? ''}${gCode}`
 }
+
+const isBotRoom = (roomId?: string | null) => Boolean(roomId?.startsWith('bot-room-'))
 
 export default function ChatLobby({
   profile: initialProfile,
@@ -96,6 +107,11 @@ export default function ChatLobby({
   const [reportReason, setReportReason] = useState(REPORT_REASONS[0])
   const [submittingReport, setSubmittingReport] = useState(false)
 
+  // Fallback Bot States
+  const [botPersonas, setBotPersonas] = useState<Record<string, BotPersona>>({})
+  const [disconnectedBotRooms, setDisconnectedBotRooms] = useState<string[]>([])
+  const [typingRoomId, setTypingRoomId] = useState<string | null>(null)
+
   // Mega Pass 1-on-1 Match Filters
   const [preferredGender, setPreferredGender] = useState<string>('any')
   const [minAge, setMinAge] = useState<number>(18)
@@ -105,11 +121,20 @@ export default function ChatLobby({
   const presenceChannelRef = useRef<ReturnType<typeof supabase.channel> | null>(null)
   const activeRoomIdRef = useRef<string | null>(initialLounges[0]?.id || null)
   const aliasMapRef = useRef<Record<string, string>>(initialAliasMap)
+  const botMessagesRef = useRef<Record<string, Message[]>>({})
+  const isMountedRef = useRef(true)
   const supabase = createClient()
   const router = useRouter()
 
   activeRoomIdRef.current = activeRoom?.id || null
   aliasMapRef.current = aliasMap
+
+  useEffect(() => {
+    isMountedRef.current = true
+    return () => {
+      isMountedRef.current = false
+    }
+  }, [])
 
   const isAccessExpired =
     !isGuest &&
@@ -124,6 +149,85 @@ export default function ChatLobby({
     setActiveRoom(room)
     setMobileShowChat(true)
     setStatusMsg(null)
+  }
+
+  // Realistic typing & multi-bubble delivery for fallback bot
+  const deliverBotBubbles = async (
+    roomId: string,
+    persona: BotPersona,
+    bubbles: string[]
+  ) => {
+    for (const text of bubbles) {
+      if (!isMountedRef.current) return
+      // Pause as if reading before typing
+      await new Promise((r) => setTimeout(r, 900 + Math.random() * 1400))
+      if (!isMountedRef.current) return
+
+      setTypingRoomId(roomId)
+
+      const typingMs = Math.min(4200, Math.max(850, text.length * 55))
+      await new Promise((r) => setTimeout(r, typingMs))
+      if (!isMountedRef.current) return
+
+      setTypingRoomId((curr) => (curr === roomId ? null : curr))
+
+      const botMsg: Message = {
+        id: crypto.randomUUID(),
+        room_id: roomId,
+        sender_id: persona.botId,
+        content: text,
+        created_at: new Date().toISOString(),
+        sender_alias: persona.name,
+        sender_tier: 'trial',
+      }
+
+      const updated = [...(botMessagesRef.current[roomId] || []), botMsg]
+      botMessagesRef.current[roomId] = updated
+
+      if (activeRoomIdRef.current === roomId) {
+        setMessages(updated)
+      }
+    }
+  }
+
+  const startBotMatch = async () => {
+    try {
+      // Short realistic scanning delay
+      await new Promise((r) => setTimeout(r, 2200 + Math.random() * 1800))
+      if (!isMountedRef.current) return
+
+      const res = await fetch('/api/bot-init')
+      if (!res.ok) throw new Error('Bot init failed')
+      const persona: BotPersona = await res.json()
+
+      const botRoomId = `bot-room-${persona.botId}`
+      const botRoom: Room = {
+        id: botRoomId,
+        name: null,
+        type: 'dm',
+        participant_ids: [profile.id, persona.botId],
+      }
+
+      setAliasMap((prev) => ({ ...prev, [persona.botId]: persona.name }))
+      setBotPersonas((prev) => ({ ...prev, [botRoomId]: persona }))
+      botMessagesRef.current[botRoomId] = []
+      setDms((prev) => [botRoom, ...prev])
+      setMatching(false)
+      selectRoom(botRoom)
+
+      const openers = [
+        ['hey', 'still awake?'],
+        ['hii', 'cant sleep either?'],
+        ['heyy', 'bored af rn, wyd'],
+        ['hey there', 'late night gang huh'],
+      ]
+      const chosenOpener = openers[Math.floor(Math.random() * openers.length)]
+      deliverBotBubbles(botRoomId, persona, chosenOpener)
+    } catch {
+      if (!isMountedRef.current) return
+      setMatching(false)
+      setStatusMsg('Could not find a match right now. Try scanning again in a few seconds.')
+    }
   }
 
   // Detect anonymous guest status & load profile details (skip /onboarding redirect for guests)
@@ -226,7 +330,7 @@ export default function ChatLobby({
       plan_tier: isGuest ? 'guest' : profile.plan_tier,
       age: profile.age ?? null,
       gender: profile.gender ?? null,
-      active_room_id: activeRoom?.id || null,
+      active_room_id: isBotRoom(activeRoom?.id) ? null : activeRoom?.id || null,
     })
   }, [activeRoom?.id, profile.id, profile.alias, profile.plan_tier, profile.age, profile.gender, isGuest])
 
@@ -276,6 +380,21 @@ export default function ChatLobby({
     }
   }, [isGuest, profile.trial_ends_at, profile.plan_tier, profile.subscription_ends_at])
 
+  // 3.5 Notify Discord once per browser session when someone enters PulseChat
+  useEffect(() => {
+    if (!sessionStorage.getItem('pulse_notified')) {
+      sessionStorage.setItem('pulse_notified', '1')
+      fetch('/api/notify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          event: 'Visitor Joined',
+          detail: `@${profile.alias} (${isGuest ? 'Guest' : profile.plan_tier.toUpperCase()}) opened PulseChat.`,
+        }),
+      }).catch(() => {})
+    }
+  }, [profile.alias, profile.plan_tier, isGuest])
+
   const getDmPartnerId = (room: Room) =>
     room.participant_ids.find((id) => id !== profile.id) || null
 
@@ -289,13 +408,21 @@ export default function ChatLobby({
 
   const isDmPartnerOnline = (room: Room) => {
     if (room.type !== 'dm') return false
+    if (isBotRoom(room.id)) {
+      return !disconnectedBotRooms.includes(room.id)
+    }
     const otherId = getDmPartnerId(room)
     return otherId ? Boolean(onlineUsers[otherId]) : false
   }
 
-  // 4. Persistent Realtime subscription
+  // 4. Persistent Realtime subscription (skipped for local bot rooms)
   useEffect(() => {
     if (!activeRoom) return
+
+    if (isBotRoom(activeRoom.id)) {
+      setMessages(botMessagesRef.current[activeRoom.id] || [])
+      return
+    }
 
     const loadMessages = async () => {
       const { data } = await supabase
@@ -377,7 +504,7 @@ export default function ChatLobby({
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
-  }, [messages])
+  }, [messages, typingRoomId])
 
   const handleSend = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -398,6 +525,59 @@ export default function ChatLobby({
     const content = newMessage.trim()
     setNewMessage('')
 
+    // Handle local bot DM via /api/bot-reply
+    if (isBotRoom(activeRoom.id)) {
+      const roomId = activeRoom.id
+      const persona = botPersonas[roomId]
+
+      const userMsg: Message = {
+        id: crypto.randomUUID(),
+        room_id: roomId,
+        sender_id: profile.id,
+        content,
+        created_at: new Date().toISOString(),
+        sender_alias: profile.alias,
+        sender_tier: profile.plan_tier,
+      }
+
+      const updatedHistory = [...(botMessagesRef.current[roomId] || []), userMsg]
+      botMessagesRef.current[roomId] = updatedHistory
+      setMessages(updatedHistory)
+      setSending(false)
+
+      if (!persona || disconnectedBotRooms.includes(roomId)) {
+        return
+      }
+
+      // Natural sign-off after ~20 exchanges to cap API usage
+      if (updatedHistory.length >= 40) {
+        setDisconnectedBotRooms((prev) => (prev.includes(roomId) ? prev : [...prev, roomId]))
+        await deliverBotBubbles(roomId, persona, ['battery 2% pe hai yaar', 'gotta go, gn'])
+        return
+      }
+
+      try {
+        const formatted = updatedHistory.map((m) => ({
+          role: m.sender_id === profile.id ? 'user' : 'assistant',
+          content: m.content,
+        }))
+
+        const res = await fetch('/api/bot-reply', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ persona, messages: formatted }),
+        })
+        const data = await res.json()
+        if (Array.isArray(data.bubbles) && data.bubbles.length > 0) {
+          await deliverBotBubbles(roomId, persona, data.bubbles)
+        }
+      } catch {
+        await deliverBotBubbles(roomId, persona, ['wait network lag ho raha'])
+      }
+      return
+    }
+
+    // Normal Supabase room message
     const { error } = await supabase.from('messages').insert({
       room_id: activeRoom.id,
       sender_id: profile.id,
@@ -553,27 +733,33 @@ export default function ChatLobby({
     const { data: candidates, error } = await query.limit(100)
     const eligible = (candidates || []).filter((c) => !blockedIds.includes(c.id))
 
-    if (isActiveMega && (error || eligible.length === 0)) {
-      const genderLabel =
-        preferredGender === 'any' ? 'any gender' : preferredGender.toUpperCase()
-      setStatusMsg(
-        `No users currently match your Mega filter (${genderLabel}, ages ${safeMinAge}–${safeMaxAge}). Widen your age range or set Gender to "Any".`
-      )
-      setMatching(false)
+    // Only consider real users who are actually live right now
+    const liveCandidates = error ? [] : eligible.filter((c) => Boolean(onlineUsers[c.id]))
+    const freshLiveCandidates = liveCandidates.filter(
+      (c) => !dms.some((dm) => dm.participant_ids.includes(c.id))
+    )
+
+    // Use fallback bot when nobody else is online, or very few are online and already matched
+    const shouldFallbackToBot =
+      liveCandidates.length === 0 ||
+      (liveCandidates.length <= 2 && freshLiveCandidates.length === 0)
+
+    if (shouldFallbackToBot) {
+      if (isActiveMega && preferredGender !== 'any' && preferredGender !== 'female') {
+        const genderLabel = preferredGender.toUpperCase()
+        setStatusMsg(
+          `No live users currently match your Mega filter (${genderLabel}, ages ${safeMinAge}–${safeMaxAge}). Widen your age range or set Gender to "Any".`
+        )
+        setMatching(false)
+        return
+      }
+
+      await startBotMatch()
       return
     }
 
-    if (error || eligible.length === 0) {
-      setStatusMsg(
-        'No available users online yet—open an Incognito tab and sign up a 2nd user to test 1-on-1 matching!'
-      )
-      setMatching(false)
-      return
-    }
-
-    // Prioritize: 1) Currently online users, 2) Mega Pass users, 3) Shared vibe tags
-    const liveCandidates = eligible.filter((c) => Boolean(onlineUsers[c.id]))
-    const activePool = liveCandidates.length > 0 ? liveCandidates : eligible
+    // Prioritize: 1) Fresh live users, 2) Mega Pass users, 3) Shared vibe tags
+    const activePool = freshLiveCandidates.length > 0 ? freshLiveCandidates : liveCandidates
 
     const megaPriorityPool = activePool.filter(
       (c) => onlineUsers[c.id]?.plan_tier === 'mega' || c.plan_tier === 'mega'
@@ -596,6 +782,15 @@ export default function ChatLobby({
     if (!otherId) return
 
     const otherAlias = aliasMap[otherId] || onlineUsers[otherId]?.alias || 'user'
+
+    if (isBotRoom(activeRoom.id)) {
+      setDms((prev) => prev.filter((r) => r.id !== activeRoom.id))
+      setActiveRoom(lounges[0] || null)
+      setMobileShowChat(false)
+      setStatusMsg(`Blocked @${otherAlias}. Their messages are hidden and you won't be matched again.`)
+      return
+    }
+
     const updatedBlocked = Array.from(new Set([...blockedIds, otherId]))
 
     const { error } = await supabase
@@ -619,6 +814,12 @@ export default function ChatLobby({
     if (!activeRoom || activeRoom.type !== 'dm') return
     const otherId = getDmPartnerId(activeRoom)
     if (!otherId) return
+
+    if (isBotRoom(activeRoom.id)) {
+      setShowReportModal(false)
+      setStatusMsg('Report submitted to PulseChat safety review. You can also block this user anytime.')
+      return
+    }
 
     setSubmittingReport(true)
     const { error } = await supabase.from('reports').insert({
@@ -653,7 +854,7 @@ export default function ChatLobby({
       plan_tier: isGuest ? 'guest' : profile.plan_tier,
       age: profile.age ?? null,
       gender: profile.gender ?? null,
-      active_room_id: activeRoom?.id || null,
+      active_room_id: isBotRoom(activeRoom?.id) ? null : activeRoom?.id || null,
     },
     ...onlineUsers,
   }).filter((u) => !blockedIds.includes(u.user_id))
@@ -1090,14 +1291,17 @@ export default function ChatLobby({
         )}
 
         <div className="flex-1 overflow-y-auto p-4 space-y-3">
-          {visibleMessages.length === 0 ? (
+          {visibleMessages.length === 0 && typingRoomId !== activeRoom?.id ? (
             <div className="h-full flex items-center justify-center text-xs text-zinc-500">
               No messages yet. Say hi anonymously!
             </div>
           ) : (
             visibleMessages.map((msg) => {
               const isMe = msg.sender_id === profile.id
-              const senderOnline = Boolean(onlineUsers[msg.sender_id])
+              const senderOnline =
+                Boolean(onlineUsers[msg.sender_id]) ||
+                (isBotRoom(activeRoom?.id) &&
+                  !disconnectedBotRooms.includes(activeRoom?.id || ''))
               return (
                 <div
                   key={msg.id}
@@ -1129,6 +1333,20 @@ export default function ChatLobby({
               )
             })
           )}
+
+          {activeRoom && typingRoomId === activeRoom.id && (
+            <div className="flex flex-col items-start">
+              <span className="text-[11px] text-zinc-500 mb-1 px-1">
+                {getRoomTitle(activeRoom)} is typing...
+              </span>
+              <div className="px-4 py-2.5 rounded-2xl rounded-bl-sm bg-zinc-900 border border-zinc-800 text-zinc-400 text-xs flex items-center gap-1">
+                <span className="h-1.5 w-1.5 rounded-full bg-zinc-400 animate-bounce [animation-delay:0ms]" />
+                <span className="h-1.5 w-1.5 rounded-full bg-zinc-400 animate-bounce [animation-delay:150ms]" />
+                <span className="h-1.5 w-1.5 rounded-full bg-zinc-400 animate-bounce [animation-delay:300ms]" />
+              </div>
+            </div>
+          )}
+
           <div ref={messagesEndRef} />
         </div>
 
