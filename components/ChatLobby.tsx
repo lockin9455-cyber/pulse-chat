@@ -165,18 +165,40 @@ export default function ChatLobby({
     persona: BotPersona,
     bubbles: string[]
   ) => {
-    for (const text of bubbles) {
+    for (let i = 0; i < bubbles.length; i++) {
+      const text = bubbles[i]
       if (!isMountedRef.current) return
-      // Pause as if reading before typing
-      await new Promise((r) => setTimeout(r, 900 + Math.random() * 1400))
+
+      // 1. Reading pause before first reply (2.5–5.5s); shorter gap between follow-up bubbles (1–2.8s)
+      const prePauseMs =
+        i === 0
+          ? 2500 + Math.random() * 3000
+          : 1000 + Math.random() * 1800
+      await new Promise((r) => setTimeout(r, prePauseMs))
       if (!isMountedRef.current) return
+
+      // 2. Realistic phone typing speed (~120–185ms/char, min 1.8s, max 8.5s)
+      const msPerChar = 120 + Math.random() * 65
+      const typingMs = Math.min(8500, Math.max(1800, text.length * msPerChar))
 
       setTypingRoomId(roomId)
 
-      const typingMs = Math.min(4200, Math.max(850, text.length * 55))
-      await new Promise((r) => setTimeout(r, typingMs))
-      if (!isMountedRef.current) return
+      // 3. Occasional mid-message pause on longer replies (like backspacing or thinking)
+      if (text.length > 28 && Math.random() < 0.35) {
+        await new Promise((r) => setTimeout(r, typingMs * 0.45))
+        if (!isMountedRef.current) return
+        setTypingRoomId((curr) => (curr === roomId ? null : curr))
 
+        await new Promise((r) => setTimeout(r, 900 + Math.random() * 800))
+        if (!isMountedRef.current) return
+        setTypingRoomId(roomId)
+
+        await new Promise((r) => setTimeout(r, typingMs * 0.55))
+      } else {
+        await new Promise((r) => setTimeout(r, typingMs))
+      }
+
+      if (!isMountedRef.current) return
       setTypingRoomId((curr) => (curr === roomId ? null : curr))
 
       const botMsg: Message = {
@@ -197,7 +219,6 @@ export default function ChatLobby({
       }
     }
   }
-
  const startBotMatch = async (preset?: {
   botId: string
   name: string
