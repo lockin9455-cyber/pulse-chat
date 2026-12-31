@@ -42,6 +42,7 @@ type OnlineUser = {
   age?: number | null
   gender?: string | null
   active_room_id?: string | null
+  emoji?: string
 }
 
 type BotPersona = {
@@ -76,10 +77,10 @@ function formatShortBadge(age?: number | null, gender?: string | null) {
 const isBotRoom = (roomId?: string | null) => Boolean(roomId?.startsWith('bot-room-'))
 
 const AMBIENT_BOTS: (OnlineUser & { vibe: string })[] = [
-  { user_id: 'bot_riya', alias: 'Riya', age: 21, gender: 'female', plan_tier: 'trial', vibe: 'teasing, playful, bold late-night energy' },
-  { user_id: 'bot_meera', alias: 'Meera', age: 22, gender: 'female', plan_tier: 'trial', vibe: 'flirty, slightly sarcastic, bored in hostel' },
-  { user_id: 'bot_ananya', alias: 'Ananya', age: 20, gender: 'female', plan_tier: 'trial', vibe: "chaotic, curious, spicy, can't sleep" },
-  { user_id: 'bot_tanya', alias: 'Tanya', age: 23, gender: 'female', plan_tier: 'mega', vibe: 'confident, smooth, loves late-night secrets' },
+  { user_id: 'bot_riya', alias: 'Riya', age: 21, gender: 'female', plan_tier: 'trial', emoji: '🔥', vibe: 'teasing, playful, bold late-night energy' },
+  { user_id: 'bot_meera', alias: 'Meera', age: 22, gender: 'female', plan_tier: 'trial', emoji: '🌙', vibe: 'flirty, slightly sarcastic, bored in hostel' },
+  { user_id: 'bot_ananya', alias: 'Ananya', age: 20, gender: 'female', plan_tier: 'trial', emoji: '💋', vibe: "chaotic, curious, spicy, can't sleep" },
+  { user_id: 'bot_tanya', alias: 'Tanya', age: 23, gender: 'female', plan_tier: 'mega', emoji: '😏', vibe: 'confident, smooth, loves late-night secrets' },
 ]
 
 export default function ChatLobby({
@@ -237,11 +238,12 @@ export default function ChatLobby({
     selectRoom(botRoom)
 
     const openers = [
-      ['hey', 'still awake?'],
-      ['hii', 'cant sleep either?'],
-      ['heyy', 'bored af rn, wyd'],
-      ['hey there', 'late night gang huh'],
-    ]
+  ['heyy 👀', 'still awake or just overthinking? 🌙'],
+  ['hii ✨', 'cant sleep either? come entertain me 😏'],
+  ['heyy 🔥', 'bored af rn, wyd?'],
+  ['hey stranger 🤭', 'late night gang huh? 👀'],
+  ['yo 🌙', 'tell me a secret, im wide awake 💋'],
+]
     const chosenOpener = openers[Math.floor(Math.random() * openers.length)]
     deliverBotBubbles(botRoomId, persona, chosenOpener)
   } catch {
@@ -1177,6 +1179,7 @@ const allLiveUsers: OnlineUser[] =
                   <span>
                     @{u.alias}
                     {badge ? ` • ${badge}` : ''}
+                    {u.emoji ? ` ${u.emoji}` : ''}
                     {u.plan_tier === 'mega' ? ' ⚡' : ''}
                   </span>
                 </button>
