@@ -1,12 +1,11 @@
-﻿export interface ChatWindow {
+export interface ChatWindow {
   name: string;
   startHour: number; // 0-23 in IST
   endHour: number;   // 1-24 in IST
 }
 
 export const PULSE_WINDOWS: ChatWindow[] = [
-  { name: "North America Night Wave", startHour: 7, endHour: 10 },   // 7:00 AM - 10:00 AM IST
-  { name: "India & Europe Night Wave", startHour: 21, endHour: 24 }, // 9:00 PM - 12:00 AM IST
+  { name: "India & Europe Night Wave", startHour: 0, endHour: 5 }, // 12:00 AM - 5:00 AM IST
 ];
 
 export interface WindowStatus {
