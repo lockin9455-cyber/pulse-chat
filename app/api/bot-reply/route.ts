@@ -5,14 +5,17 @@ interface ChatMessage {
   content: string;
 }
 
-// Tried one by one so a single unavailable/rate-limited slug never breaks the request
-const MODEL_FALLBACK_ORDER = [
+const GROQ_MODELS = [
+  "llama-3.3-70b-versatile",
+  "llama-3.1-8b-instant",
+];
+
+const OPENROUTER_MODELS = [
   "meta-llama/llama-3.3-70b-instruct:free",
   "mistralai/mistral-small-3.1-24b-instruct:free",
   "openrouter/free",
 ];
 
-// Blocks accented European letters (e.g. "jelentős"), Devanagari, Cyrillic, Arabic, CJK — never blocks emojis
 const HAS_BAD_SCRIPT =
   /[\u00C0-\u024F\u0400-\u04FF\u0600-\u06FF\u0900-\u097F\u3040-\u30FF\u4E00-\u9FFF]/;
 
@@ -28,10 +31,33 @@ const ROBOTIC_REPLIES = new Set([
 ]);
 
 const SAFE_FALLBACKS = [
-  ["wait what 😂", "say that again properly"],
-  ["wait my phone lagged 💀", "kya bol rahe the?"],
-  ["hmm 👀", "aur batao, neend nahi aa rahi?"],
+  ["wait network glitch ho gaya 💀", "phir se bolna?"],
+  ["hmm 👀", "aur batao kya chal raha"],
 ];
+
+// Merges consecutive bubbles from the same sender and guarantees user -> assistant alternation
+function normalizeMessages(rawMessages: ChatMessage[]): ChatMessage[] {
+  const merged: ChatMessage[] = [];
+
+  for (const msg of rawMessages) {
+    const text = msg.content?.trim();
+    if (!text) continue;
+
+    const last = merged[merged.length - 1];
+    if (last && last.role === msg.role) {
+      last.content += "\n" + text;
+    } else {
+      merged.push({ role: msg.role, content: text });
+    }
+  }
+
+  // Open-weight chat templates break if the first message after system is "assistant"
+  if (merged.length > 0 && merged[0].role === "assistant") {
+    merged.unshift({ role: "user", content: "(matched and joined chat)" });
+  }
+
+  return merged.slice(-12);
+}
 
 function cleanAndValidateBubbles(raw: string, botName: string): string[] | null {
   const cleaned = raw
@@ -53,7 +79,7 @@ function cleanAndValidateBubbles(raw: string, botName: string): string[] | null 
         .trim()
     )
     .filter(Boolean)
-    .slice(0, 3);
+    .slice(0, 2);
 
   if (bubbles.length === 0) return null;
 
@@ -65,32 +91,33 @@ function cleanAndValidateBubbles(raw: string, botName: string): string[] | null 
     if (/\b(as an ai|language model|openai|anthropic|assistant)\b/i.test(lower)) {
       return null;
     }
-    if (b.length > 180) return null;
+    if (b.length > 160) return null;
   }
 
   return bubbles;
 }
 
-async function tryOpenRouterModel(
+async function callProvider(
+  url: string,
+  apiKey: string,
   model: string,
   systemPrompt: string,
-  recentMessages: ChatMessage[],
-  temperature: number
+  messages: ChatMessage[],
+  extraHeaders: Record<string, string> = {}
 ): Promise<{ text: string; error?: string }> {
-  const response = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+  const response = await fetch(url, {
     method: "POST",
     headers: {
-      Authorization: `Bearer ${process.env.OPENROUTER_API_KEY}`,
+      Authorization: `Bearer ${apiKey}`,
       "Content-Type": "application/json",
-      "HTTP-Referer": "https://pulse-chat-neon.vercel.app",
-      "X-Title": "PulseChat",
+      ...extraHeaders,
     },
     body: JSON.stringify({
       model,
-      temperature,
+      temperature: 0.7,
       top_p: 0.9,
-      max_tokens: 140,
-      messages: [{ role: "system", content: systemPrompt }, ...recentMessages],
+      max_tokens: 120,
+      messages: [{ role: "system", content: systemPrompt }, ...messages],
     }),
   });
 
@@ -101,8 +128,7 @@ async function tryOpenRouterModel(
   }
 
   const data = await response.json();
-  const text = (data.choices?.[0]?.message?.content || "").trim();
-  return { text };
+  return { text: (data.choices?.[0]?.message?.content || "").trim() };
 }
 
 export async function POST(req: NextRequest) {
@@ -112,59 +138,71 @@ export async function POST(req: NextRequest) {
       persona: { name: string; age: number; vibe: string; city: string };
     };
 
-    if (!process.env.OPENROUTER_API_KEY) {
-      console.error("[bot-reply] Missing OPENROUTER_API_KEY");
-      return NextResponse.json({
-        bubbles: SAFE_FALLBACKS[0],
-        debug: "missing_api_key",
-      });
-    }
-
-    const recentMessages = messages.slice(-14);
+    const normalized = normalizeMessages(messages);
 
     const systemPrompt = `
 You are ${persona.name}, a ${persona.age}-year-old Indian girl from ${persona.city} chatting anonymously late at night (12 AM to 5 AM IST).
 Personality: ${persona.vibe}.
 
-STRICT TEXTING RULES:
-1. LANGUAGE: Reply ONLY in plain English and casual Romanized Hinglish (standard A-Z letters only). NEVER use accented letters, Devanagari, or any foreign words.
-2. STAY ON TOPIC: Directly answer what the user just asked or said (for example if they ask "kya kar rhi ho", tell them what you're doing right now like lying in bed scrolling or listening to music). Never give dry replies like "got it" or "understood".
-3. LENGTH & STYLE: Keep every bubble short (3 to 15 words), lowercase, casual, and flirty/spicy to match the user's energy. Use 1 to 2 emojis naturally (👀, 😏, 🔥, 🤭, 💀, ✨, 💋).
-4. IDENTITY: Never admit or hint you are an AI or bot. If accused, laugh it off ("haan bhai robot hu main 💀").
-5. LOCATION: Only mention your city (${persona.city}) casually if asked where you're from or when it fits naturally.
-6. MULTI-TEXTING: To send 2 quick back-to-back texts like a real person, separate them with " ||| ". Never include your own name, quotes, or markdown.
+STRICT RULES:
+1. READ & ANSWER DIRECTLY: Always read your previous message and the user's latest message carefully. Answer the EXACT question they asked (for example, if you mentioned reels and they ask "konsi reel", describe the type of reels like cat videos, late-night edits, or cooking reels). Never change the topic randomly.
+2. LANGUAGE & GRAMMAR: Reply ONLY in natural English and casual Romanized Hinglish (A-Z letters only, no Devanagari or accented letters). Remember YOU are female ("kar rahi hu") and talk to the user naturally ("tum kya kar rahe ho" / "tu kya kar raha").
+3. STYLE: Short lowercase texts (3 to 15 words per bubble), playful, flirty/spicy to match their vibe, with 1–2 emojis (👀, 😏, 🔥, 🤭, 💀, 😭, ✨, 💋). Never send robotic words like "got it" or "understood".
+4. IDENTITY: Never admit you are a bot or AI. If accused, laugh it off ("haan bhai robot hu main 💀").
+5. LOCATION: Only mention your city (${persona.city}) if they ask where you're from or when it fits naturally.
+6. MULTI-TEXTING: Optionally split into 2 quick bubbles using " ||| ". No quotes, no markdown, no name prefix.
 `.trim();
 
     const errors: string[] = [];
 
-    for (const model of MODEL_FALLBACK_ORDER) {
-      const { text, error } = await tryOpenRouterModel(
-        model,
-        systemPrompt,
-        recentMessages,
-        0.7
-      );
-      if (error) {
-        errors.push(error);
-        continue;
+    // 1. Primary: Groq (fast, consistent Hinglish, 1,000+ free reqs/day)
+    if (process.env.GROQ_API_KEY) {
+      for (const model of GROQ_MODELS) {
+        const { text, error } = await callProvider(
+          "https://api.groq.com/openai/v1/chat/completions",
+          process.env.GROQ_API_KEY,
+          model,
+          systemPrompt,
+          normalized
+        );
+        if (error) {
+          errors.push(`groq:${error}`);
+          continue;
+        }
+        const valid = cleanAndValidateBubbles(text, persona.name);
+        if (valid) return NextResponse.json({ bubbles: valid, provider: "groq", model });
+        errors.push(`groq:${model}:invalid_output`);
       }
-
-      const validBubbles = cleanAndValidateBubbles(text, persona.name);
-      if (validBubbles) {
-        return NextResponse.json({ bubbles: validBubbles, model });
-      }
-      errors.push(`${model}:invalid_output`);
     }
 
-    // All models failed or hit daily free limit
-    const fallback =
-      SAFE_FALLBACKS[Math.floor(Math.random() * SAFE_FALLBACKS.length)];
+    // 2. Fallback: OpenRouter
+    if (process.env.OPENROUTER_API_KEY) {
+      for (const model of OPENROUTER_MODELS) {
+        const { text, error } = await callProvider(
+          "https://openrouter.ai/api/v1/chat/completions",
+          process.env.OPENROUTER_API_KEY,
+          model,
+          systemPrompt,
+          normalized,
+          {
+            "HTTP-Referer": "https://pulse-chat-neon.vercel.app",
+            "X-Title": "PulseChat",
+          }
+        );
+        if (error) {
+          errors.push(`or:${error}`);
+          continue;
+        }
+        const valid = cleanAndValidateBubbles(text, persona.name);
+        if (valid) return NextResponse.json({ bubbles: valid, provider: "openrouter", model });
+        errors.push(`or:${model}:invalid_output`);
+      }
+    }
+
+    const fallback = SAFE_FALLBACKS[Math.floor(Math.random() * SAFE_FALLBACKS.length)];
     return NextResponse.json({ bubbles: fallback, debug: errors.join(", ") });
   } catch (err) {
     console.error("[bot-reply] Unexpected error:", err);
-    return NextResponse.json(
-      { bubbles: ["wait network lag ho raha 💀"], debug: "exception" },
-      { status: 200 }
-    );
+    return NextResponse.json({ bubbles: ["wait network lag ho raha 💀"] }, { status: 200 });
   }
 }
