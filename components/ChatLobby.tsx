@@ -289,7 +289,7 @@ export default function ChatLobby({
 
       const { data } = await supabase
         .from('profiles')
-        .select('age, gender, blocked_users')
+        .select('alias, age, gender, blocked_users')
         .eq('id', profile.id)
         .single()
 
@@ -307,8 +307,9 @@ export default function ChatLobby({
         return
       }
 
-      setProfile((prev) => ({
+     setProfile((prev) => ({
         ...prev,
+        alias: data.alias || prev.alias,
         age: data.age,
         gender: data.gender,
         blocked_users: data.blocked_users || [],
